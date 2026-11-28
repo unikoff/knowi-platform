@@ -20,7 +20,7 @@
     {
       "name": "pymentor/frontend",
       "newName": "ghcr.io/unikoff/knowi-platform-frontend",
-      "digest": "sha256:28bbbf6aa17d247922c6fcd4769c71e441b0131d65656e2056285e42f49c4e53"
+      "digest": "sha256:84d6906d112af02346d273154eaa5f5d36df80b47c966d195535b19cb4845e8b"
     },
     {
       "name": "pymentor/preview-pool",
