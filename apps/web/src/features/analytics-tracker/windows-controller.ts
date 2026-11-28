@@ -2,6 +2,7 @@ import { listenForAuthRefresh } from '../auth/session-coordination';
 import type { Clock, Context } from './tracker';
 import { WindowOutbox, WindowStorageError, claimSend, emptyPartition, noteLoss, settleSend, updateLease, type Partition, type SendClaim } from './windows-outbox';
 import { WindowAccountChanged, WindowHttpError, WindowTransport } from './windows-transport';
+import { emitWindowAckWitness } from './windows-witness';
 import {
   HEARTBEAT, IDLE_LIMIT, LEASE_DURATION, MAX_ATTEMPTS, MAX_CLOCK_GAP, WINDOWS_AUTH_BOUNDARY, backoff, checkWindowAck,
   mapWindowContext, snapshotHash, type AckOutcome, type CoverageReason, type Span, type WindowContext, type Writer,
@@ -352,10 +353,15 @@ export class WindowTracker {
     if (this.signal.signal.aborted) return;
     const after = this.transport.project(this.options.source.now()) ?? now;
     const nextAt = after + backoff(claim.pending.attempts, this.options.source.random(), retryAfter);
-    await this.outbox.update(this.subject, writer, state => {
-      settleSend(state, claim, outcome, nextAt);
+    const settled = await this.outbox.update(this.subject, writer, state => {
+      const accepted = settleSend(state, claim, outcome, nextAt);
       for (const reason of this.losses) noteLoss(state, reason);
-    }).catch(() => this.storageUnavailable());
+      return accepted;
+    }).catch(() => { this.storageUnavailable(); return false; });
+    if (settled && !this.signal.signal.aborted) {
+      void emitWindowAckWitness(this.browser.location.search, this.subject, outcome, true,
+        line => { if (!this.signal.signal.aborted) this.browser.console.info(line); });
+    }
     this.options.observe?.({ kind: 'ack', claim, outcome });
   }
 

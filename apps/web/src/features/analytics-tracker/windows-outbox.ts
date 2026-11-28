@@ -176,11 +176,11 @@ export function claimSend(state: Partition, now: number, offline: boolean, token
 
 export function settleSend(state: Partition, claim: SendClaim, outcome: AckOutcome, nextAt: number) {
   const draft = state.windows[claim.key];
-  if (!draft?.pending || draft.pending.body !== claim.pending.body || draft.pending.attempts !== claim.pending.attempts) return;
+  if (!draft?.pending || draft.pending.body !== claim.pending.body || draft.pending.attempts !== claim.pending.attempts) return false;
   if (outcome.kind === 'accepted') {
     draft.confirmed = outcome.ack;
     delete draft.pending;
-    return;
+    return true;
   }
   if (outcome.kind === 'quarantine') {
     quarantine(state, draft, outcome.reason);

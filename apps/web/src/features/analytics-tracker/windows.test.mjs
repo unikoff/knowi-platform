@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
@@ -17,6 +18,7 @@ function load(name, imports = {}) {
 
 const windows = load('./windows.ts');
 const { backoff, checkWindowAck, snapshotHash, splitWindowSpan } = windows;
+const { emitWindowAckWitness } = load('./windows-witness.ts', { './windows': windows });
 const { claimSend, emptyPartition, settleSend, updateLease, WindowOutbox, WindowStorageError } = load('./windows-outbox.ts', { './windows': windows });
 const legacyTransport = load('./transport.ts');
 const { ServerClock } = legacyTransport;
@@ -350,4 +352,67 @@ test('604-Д carries one 401 refresh through storage and quarantines expired or 
   assert.equal(claimSend(restored, dropAt, false), null);
   assert.deepEqual(restored.windows, {});
   assert.ok(restored.reasons.includes('expired'));
+});
+
+
+test('operator witness requires accepted exact settled ACK and contains only matching digests', async () => {
+  const fixture = contract.cases['602-Е'], snapshot = fixture.offline_body.windows[0];
+  const digest = await snapshotHash(snapshot);
+  const accepted = checkWindowAck({ protocol_version: 1, items: [fixture.correct_ack] }, snapshot, digest);
+  const pending = checkWindowAck({ protocol_version: 1, items: [fixture.pending_ack] }, snapshot, digest);
+  const rejected = checkWindowAck({ protocol_version: 1, items: [{
+    ...fixture.correct_ack, status: 'rejected', code: 'course_forbidden', confirmed: null,
+  }] }, snapshot, digest);
+  const messages = [];
+  const log = line => messages.push(line);
+  await emitWindowAckWitness('', subject, accepted, true, log);
+  await emitWindowAckWitness('?corp598_witness=1', subject, accepted, false, log);
+  await emitWindowAckWitness('?corp598_witness=1', subject, pending, true, log);
+  await emitWindowAckWitness('?corp598_witness=1', subject, rejected, true, log);
+  assert.deepEqual(messages, []);
+  let digestCalls = 0;
+  const quiet = load('./windows-witness.ts', { './windows': {
+    ...windows, sha256: async () => { digestCalls += 1; return ''; },
+  } }).emitWindowAckWitness;
+  await quiet('', subject, accepted, true, log);
+  await quiet('?corp598_witness=1', subject, accepted, false, log);
+  await quiet('?corp598_witness=1', subject, pending, true, log);
+  assert.equal(digestCalls, 0);
+
+  const partition = emptyPartition(subject, writer);
+  const now = Date.parse(expected.five_tabs.start);
+  updateLease(partition, 'tab', now + 1000, now, [{ start: now, end: now + 1000, context: theory }], true);
+  const claim = claimSend(partition, now + 60_000, false);
+  assert.ok(claim);
+  const stale = { ...claim, pending: { ...claim.pending, attempts: claim.pending.attempts + 1 } };
+  assert.equal(settleSend(partition, stale, accepted, now + 2000), false);
+  // An accepted response may only be logged when the matching claim settled.
+  const actualDigest = await snapshotHash(claim.pending.snapshot);
+  const row = claim.pending.snapshot;
+  const ack = { ...row, index: 0, payload_hash: actualDigest, status: 'committed', code: 'committed',
+    confirmed: { ...row, payload_hash: actualDigest, revision: 1, rebase_at: null } };
+  const outcome = checkWindowAck({ protocol_version: 1, items: [ack] }, row, actualDigest);
+  assert.equal(settleSend(partition, claim, outcome, now + 2000), true);
+  assert.equal(partition.windows[claim.key].pending, undefined);
+  await emitWindowAckWitness('?corp598_witness=1', subject, outcome, true, log);
+  assert.equal(messages.length, 1);
+  assert.ok(messages[0].startsWith('CORP-598 ACK '));
+  const receipt = JSON.parse(messages[0].slice('CORP-598 ACK '.length));
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const canonical = value => Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']' :
+    value && typeof value === 'object' ? '{' + Object.keys(value).sort().map(key =>
+      JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}' : JSON.stringify(value);
+  assert.equal(receipt.schema, 'corp598-ack-v1');
+  assert.ok(Number.isFinite(Date.parse(receipt.observed_at)));
+  assert.equal(receipt.subject_digest, hash('CORP-598/607.V/' + subject.toLowerCase()));
+  assert.equal(receipt.writer_digest, hash('CORP-598/writer/' + row.writer_id.toLowerCase()));
+  assert.equal(receipt.stats_digest, hash(canonical(ack.confirmed.stats)));
+  assert.equal(receipt.payload_hash, actualDigest);
+  assert.equal(receipt.revision, 1);
+  assert.equal(receipt.status, 'committed');
+  assert.equal(receipt.code, 'committed');
+  assert.equal(messages[0].includes(subject), false);
+  assert.equal(messages[0].includes(row.writer_id), false);
+  assert.equal(messages[0].includes('stats":'), false);
+  await emitWindowAckWitness('?corp598_witness=1', subject, outcome, true, () => { throw new Error('log failure'); });
 });

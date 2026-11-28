@@ -49,6 +49,7 @@ try {
   const requests = [];
   const errors = [];
   const receipts = new Map();
+  const witnessLines = [];
   const pages = [];
   const steps = [];
   let elapsed = 0;
@@ -121,9 +122,13 @@ try {
   for (const segment of expected.steps) {
     const target = new URL(fixture);
     target.searchParams.set('context', segment.tool_id);
+    if (segment.tab !== 1) target.searchParams.set('corp598_witness', '1');
     const page = await profile.newPage();
     pages.push(page);
     page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => {
+      if (message.text().startsWith('CORP-598 ACK ')) witnessLines.push({ tab: segment.tab, line: message.text() });
+    });
     if (pages.length === 1) {
       await page.clock.install({ time: new Date(start - 1000) });
       await page.clock.pauseAt(new Date(start));
@@ -187,6 +192,22 @@ try {
   assert.equal(v2Events.filter(row => row.section === 'theory').reduce((sum, row) => sum + row.active_ms, 0), 90_000);
   assert.equal(v2Events.filter(row => row.section === 'practice').reduce((sum, row) => sum + row.active_ms, 0), 120_000);
   assert.equal(v2Events.filter(row => row.payload.tool_id === 'catalog').reduce((sum, row) => sum + row.active_ms, 0), 30_000);
+  const witnesses = await until(() => witnessLines, rows => rows.length > 0);
+  assert.ok(witnesses.every(row => row.tab !== 1));
+  for (const witness of witnesses) {
+    const value = JSON.parse(witness.line.slice('CORP-598 ACK '.length));
+    const source = batches.map(batch => batch.response.body.items[0]).find(item => item.payload_hash === value.payload_hash);
+    assert.ok(source);
+    const hash = value => createHash('sha256').update(value).digest('hex');
+    assert.equal(value.schema, 'corp598-ack-v1');
+    assert.equal(value.subject_digest, hash('CORP-598/607.V/' + subjectRef));
+    assert.equal(value.writer_digest, hash('CORP-598/writer/' + source.writer_id));
+    assert.equal(value.stats_digest, hash(orderedJson(source.confirmed.stats)));
+    assert.equal(value.revision, source.confirmed.revision);
+    assert.equal(witness.line.includes(subjectRef), false);
+    assert.equal(witness.line.includes(source.writer_id), false);
+    assert.equal(witness.line.includes('synthetic-window-grant'), false);
+  }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({
     browser: browser.version(), playwright: playwrightVersion, fixture: fixture.href, profiles: 1, tabs: 5,

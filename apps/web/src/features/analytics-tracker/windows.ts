@@ -99,17 +99,21 @@ export const sortStats = (stats: Stat[]) => [...stats].sort((a, b) =>
   compare(a.tool_id, b.tool_id) || compare(a.course_id ?? '', b.course_id ?? '') ||
     compare(a.lesson_id ?? '', b.lesson_id ?? ''));
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   if (!value || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
   const entries = Object.entries(value).sort(([a], [b]) => compare(a, b));
   return '{' + entries.map(([key, entry]) => JSON.stringify(key) + ':' + canonicalJson(entry)).join(',') + '}';
 }
 
+export async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function snapshotHash(snapshot: Snapshot): Promise<string> {
   const normalized = { ...snapshot, writer_id: snapshot.writer_id.toLowerCase(), stats: sortStats(snapshot.stats) };
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson(normalized)));
-  return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('');
+  return sha256(canonicalJson(normalized));
 }
 
 const matchingTuple = (left: unknown, snapshot: Snapshot) => {
