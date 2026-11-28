@@ -1,4 +1,5 @@
 import type {ActivityMetrics, ActivityReportV1, CalendarActivityDelta} from "../analytics-reporting/types";
+import { readMeasurementWindow } from "../analytics-reporting/measurement-window";
 import type {CalendarDay} from "./calendar-cache";
 import {courseReportFilters, type CourseReportRange} from "./course-statistics-analytics";
 
@@ -44,6 +45,7 @@ export function mergeCalendarDelta(delta: CalendarActivityDelta, range: CourseRe
   if (!Number.isSafeInteger(totals.active_ms)) return null;
   const {from_time, to_time} = courseReportFilters(range);
   const report: ActivityReportV1 = {schema_version: 1, status: "ok", quality: "unknown", as_of: totals.unique_visitors ? delta.as_of : null,
-    lag_seconds: null, timezone: "Europe/Moscow", metric_version: "activity-v1", course_id: range.courseId, from_time, to_time, totals, daily};
+    lag_seconds: null, timezone: "Europe/Moscow", metric_version: "activity-v1", course_id: range.courseId, from_time, to_time, totals, daily,
+    ...readMeasurementWindow(delta)};
   return {report, replacedDates, rows};
 }

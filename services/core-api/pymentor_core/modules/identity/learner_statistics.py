@@ -3,6 +3,8 @@ from datetime import date, timedelta
 from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
+from pymentor_core.modules.analytics_delivery.window_report import WindowReportMetadata
+
 Count = Annotated[StrictInt, Field(ge=0)]
 Seconds = Annotated[float, Field(ge=0, strict=True, allow_inf_nan=False)]
 
@@ -41,7 +43,7 @@ class Day(Contract):
     theory_seconds: Seconds | None
     practice_seconds: Seconds | None
 
-class LearnerReport(Contract):
+class LearnerReport(WindowReportMetadata, Contract):
     schema_version: Literal[1]
     source: Literal["analytics"]
     as_of: AwareDatetime
@@ -84,7 +86,7 @@ class ProjectionDay(ProjectionValues):
     date: date
 
 
-class ProjectionReport(Contract):
+class ProjectionReport(WindowReportMetadata, Contract):
     schema_version: Literal[1]
     status: Literal["ok"]
     quality: Literal["unknown", "partial", "complete"]

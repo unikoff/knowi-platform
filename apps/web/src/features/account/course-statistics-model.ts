@@ -1,3 +1,5 @@
+import type { MeasurementWindow } from "../analytics-reporting/measurement-window";
+
 export type StatisticsPeriod = 1 | 7 | 30 | 90;
 export type TimeMetric = 'activeMs' | 'theoryMs' | 'practiceMs';
 export type CourseTimeValues = {activeMs: number | null; theoryMs: number | null; practiceMs: number | null};
@@ -6,6 +8,7 @@ export type CourseLessonTime = CourseTimeValues & {lessonId: string};
 export type CourseTimeSnapshot = {
   courseId: string; from: string; to: string; quality: 'complete' | 'partial' | 'unknown'; asOf: string | null;
   totals: CourseTimeValues; days: CourseTimeDay[]; lessons: CourseLessonTime[];
+  measurementWindow?: MeasurementWindow;
 };
 
 const emptyValues = (): CourseTimeValues => ({activeMs: null, theoryMs: null, practiceMs: null});
@@ -52,10 +55,11 @@ export function periodDates(days: number, endDate: string): string[] {
   return Array.from({length: days}, (_, index) => shiftDate(endDate, index - days + 1));
 }
 
-export function formatStudyTime(ms: number | null): string {
+export function formatStudyTime(ms: number | null, showSeconds = false): string {
   const time = validTime(ms);
   if (time === null) return '—';
   if (time === 0) return '0 мин';
+  if (showSeconds) return formatChartTime(time);
   if (time < 60000) return '< 1 мин';
   const minutes = Math.floor(time / 60000);
   const hours = Math.floor(minutes / 60);
@@ -97,7 +101,8 @@ export function acceptCourseSnapshot(snapshot: CourseTimeSnapshot | null | undef
   const days = new Map((snapshot.days ?? []).map(day => [day.date, day]));
   return {courseId, from: empty.from, to: empty.to, quality: snapshot.quality, asOf: snapshot.asOf,
     totals: cleanValues(snapshot.totals), days: dates.map(date => ({date, ...cleanValues(days.get(date))})),
-    lessons: (snapshot.lessons ?? []).map(lesson => ({lessonId: lesson.lessonId, ...cleanValues(lesson)}))};
+    lessons: (snapshot.lessons ?? []).map(lesson => ({lessonId: lesson.lessonId, ...cleanValues(lesson)})),
+    ...(snapshot.measurementWindow && { measurementWindow: snapshot.measurementWindow })};
 }
 
 export function summarizeCourseTime(snapshot: CourseTimeSnapshot): {activeDays: number | null; averageMs: number | null} {

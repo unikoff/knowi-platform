@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 
 const require = createRequire(import.meta.url);
 const props = { actorRef: "actor", courseId: "backend", lessonId: "lesson-31", from: "2026-11-30", to: "2026-12-01" };
@@ -32,7 +33,8 @@ function setup() {
   const { CourseStatisticsLessonDetails } = compile("./CourseStatisticsLessonDetails.tsx", {
     react,
     "./course-statistics-model": compile("./course-statistics-model.ts"),
-    "./course-statistics-analytics": compile("./course-statistics-analytics.ts"),
+    "./course-statistics-analytics": compile("./course-statistics-analytics.ts", {"../analytics-reporting/measurement-window": measurementWindow}),
+    "../analytics-reporting/MeasurementWindowNote": {MeasurementWindowNote: () => null},
     "../analytics-reporting/client": {
       AnalyticsReportError: class extends Error {},
       fetchActivityReport: (filters, actor, signal) => new Promise(resolve => calls.push({ filters, actor, signal, resolve })),

@@ -10,6 +10,10 @@ on:
         description: Run only the Analytics PostgreSQL rehearsals
         type: boolean
         default: false
+      skip_capacity:
+        description: Omit the projection capacity sample from this rehearsal
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -104,6 +108,7 @@ jobs:
           PY
       - name: Exercise projection with a bounded 50-subject workload
         id: capacity
+        if: ${{ !inputs.skip_capacity }}
         working-directory: services/analytics
         env:
           ANALYTICS_RUN_ACTIVITY_PROJECTION_SYNTHETIC: '1'

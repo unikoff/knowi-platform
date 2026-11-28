@@ -1,6 +1,7 @@
-"""Private course totals from validated activity-v1 winning intervals."""
+"""Private course totals from validated winning time."""
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
+import json
 
 from sqlalchemy import text
 
@@ -8,11 +9,15 @@ from pymentor_analytics.adapters.postgres.activity_day_reports import _DAY_SNAPS
 from pymentor_analytics.adapters.postgres.activity_projection_reports import (
     _SNAPSHOT_SOURCES, ProjectionUnavailable, require_valid_projection,
 )
+from pymentor_analytics.adapters.postgres.course_visitors import guarded_window_course_snapshot
 from pymentor_analytics.contracts.course_visitors import (
     MAX_MEMBERSHIPS, MOSCOW, CourseStudyTimeAggregation, CourseStudyTimeReport,
-    CourseVisitorCandidates,
+    CourseVisitorCandidates, CourseWindowStudyTimeReport,
 )
 from pymentor_analytics.contracts.v2 import MAX_INTERVAL_MS
+from pymentor_analytics.modules.analytics.reports.window_period import effective_window_period
+
+MAX_WINDOW_PARTS = 300_000
 
 
 # Find a superset of subjects with winning time before consulting the projection.
@@ -61,8 +66,10 @@ learner_days AS MATERIALIZED (
     FROM parts CROSS JOIN projection_check ok
     WHERE ok.error IS NULL AND duration_ms > 0
     GROUP BY subject_ref, local_day
-),
-digests AS MATERIALIZED (
+)
+"""
+_COHORT_TOTALS = """
+, digests AS MATERIALIZED (
     SELECT subject_ref, encode(sha256(convert_to(:nonce || CAST(subject_ref AS text), 'UTF8')), 'hex') AS digest
     FROM (SELECT DISTINCT subject_ref FROM learner_days) AS learners
 ),
@@ -109,13 +116,75 @@ daily AS (
     ) ORDER BY local_day), '[]'::jsonb) AS value
     FROM day_values
 )
-SELECT m.error, daily.value AS daily,
+SELECT m.error, daily.value AS daily, date_trunc('milliseconds', statement_timestamp()) AS confirmed_as_of,
     COALESCE((SELECT array_agg(digest ORDER BY digest) FROM digests
         WHERE NOT :aggregate AND m.error IS NULL), ARRAY[]::text[]) AS subject_digests
 FROM membership_check m CROSS JOIN daily
 """
-_BUCKET_STUDY_SNAPSHOT = text(_SNAPSHOT_SOURCES + _STUDY_TIME_GROUPS)
-_DAY_STUDY_SNAPSHOT = text(_DAY_SNAPSHOT_VALIDATED + _STUDY_TIME_GROUPS)
+_BUCKET_STUDY_SNAPSHOT = text(_SNAPSHOT_SOURCES + _STUDY_TIME_GROUPS + _COHORT_TOTALS)
+_DAY_STUDY_SNAPSHOT = text(_DAY_SNAPSHOT_VALIDATED + _STUDY_TIME_GROUPS + _COHORT_TOTALS)
+
+_WINDOW_RANGE = """
+    AND activity_date >= :first AND (activity_date, slot_no) <= (:last_date, :last_slot)
+    AND (activity_date + (slot_no - 1) * interval '15 minutes') AT TIME ZONE 'Europe/Moscow'
+        < date_trunc('milliseconds', statement_timestamp())
+"""
+_PUBLISHED = """c.report_ready AND c.phase <> 'incomplete_coverage'
+    AND c.report_revision IS NOT DISTINCT FROM c.revision AND c.report_change_generation = c.change_generation"""
+_WINDOW_PARTS = f"""
+    SELECT w.student_id AS subject_ref, w.activity_date AS local_day, v.active_ms,
+           ({_PUBLISHED}) AND c.revision = w.revision AS ready
+    FROM analytics.student_activity_windows w
+    JOIN analytics.student_activity_window_control c USING (student_id, activity_date, slot_no)
+    LEFT JOIN analytics.subject_fences f ON f.subject_ref = w.student_id
+    CROSS JOIN LATERAL jsonb_to_recordset(w.stats) AS v(course_id text, lesson_id text, tool_id text, active_ms bigint)
+    WHERE w.stats @> CAST(:course_selector AS jsonb)
+      AND v.course_id = :course AND v.lesson_id IS NOT NULL AND v.tool_id IN ('theory', 'practice')
+      AND v.active_ms > 0 AND f.deleted IS DISTINCT FROM TRUE
+""" + _WINDOW_RANGE
+_WINDOW_STUDY_CANDIDATES = text("""
+    SELECT DISTINCT subject_ref FROM (""" + _WINDOW_PARTS + """) AS parts
+    ORDER BY subject_ref LIMIT :subject_limit
+""")
+# Presence can identify unresolved lesson activity in a quarter even when its
+# control row has no window yet.
+_UNPROVEN_WINDOW_PRESENCE = f"""
+    SELECT 1 FROM analytics.student_activity_window_control c
+    LEFT JOIN analytics.subject_fences f ON f.subject_ref = c.student_id
+    WHERE ({_PUBLISHED}) IS NOT TRUE
+      AND f.deleted IS DISTINCT FROM TRUE
+""" + _WINDOW_RANGE + """
+      AND EXISTS (
+        SELECT 1 FROM analytics.student_activity_presence p
+        WHERE (p.subject_ref, p.activity_date, p.slot_no) = (c.student_id, c.activity_date, c.slot_no)
+          AND p.course_id = :course AND p.lesson_id IS NOT NULL
+          AND p.first_confirmed_at <= date_trunc('milliseconds', statement_timestamp())
+      )
+"""
+_WINDOW_STUDY_SNAPSHOT = text("""
+WITH window_parts AS MATERIALIZED (""" + _WINDOW_PARTS + """ LIMIT :row_limit),
+projection_check AS MATERIALIZED (
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM analytics.subject_fences WHERE subject_ref = :actor AND deleted)
+            THEN 'actor_or_target_deleted'
+        WHEN NOT EXISTS (
+            SELECT 1 FROM analytics.student_activity_readiness
+            WHERE singleton AND source_ready AND generation = :expected_generation
+        ) THEN 'projection_unavailable'
+        WHEN (SELECT count(*) FROM window_parts) >= :row_limit THEN 'item_limit'
+        WHEN EXISTS (SELECT 1 FROM window_parts WHERE NOT (subject_ref = ANY(CAST(:locked AS uuid[]))))
+            THEN 'candidate_changed'
+        WHEN EXISTS (SELECT 1 FROM window_parts WHERE ready IS NOT TRUE)
+          OR EXISTS (""" + _UNPROVEN_WINDOW_PRESENCE + """) THEN 'projection_unavailable'
+    END AS error
+),
+learner_days AS MATERIALIZED (
+    SELECT subject_ref, local_day, sum(active_ms) AS active_ms
+    FROM window_parts CROSS JOIN projection_check
+    WHERE error IS NULL
+    GROUP BY subject_ref, local_day
+)
+""" + _COHORT_TOTALS)
 
 
 async def read_course_study_time(activity_reports, grant, request):
@@ -124,10 +193,7 @@ async def read_course_study_time(activity_reports, grant, request):
     start = datetime.combine(first, time.min, tzinfo=MOSCOW)
     aggregate = isinstance(request, CourseStudyTimeAggregation)
     snapshot = _DAY_STUDY_SNAPSHOT if activity_reports.day_projection_enabled else _BUCKET_STUDY_SNAPSHOT
-    memberships = {
-        key: getattr(request, key) if aggregate else []
-        for key in ("active_subscriptions", "inactive_subscriptions", "excluded_subjects")
-    }
+    memberships = _study_time_memberships(request, aggregate)
 
     async def read():
         async with activity_reports._guarded_snapshot(
@@ -151,7 +217,40 @@ async def read_course_study_time(activity_reports, grant, request):
     return await activity_reports._retry_pending(read)
 
 
-def _daily_report(course_id, first, rows):
+async def read_window_course_study_time(database, grant, request):
+    first = request.at.astimezone(MOSCOW).date() - timedelta(days=29)
+    start = datetime.combine(first, time.min, tzinfo=MOSCOW).astimezone(timezone.utc)
+    last_date, last_slot = effective_window_period(start, request.at, request.at).last_key
+    aggregate = isinstance(request, CourseStudyTimeAggregation)
+    params = {
+        "first": first, "last_date": last_date, "last_slot": last_slot,
+        "course": grant.course_id, "course_selector": json.dumps([{"course_id": grant.course_id}]),
+    }
+    async with guarded_window_course_snapshot(database, grant, _WINDOW_STUDY_CANDIDATES, params) as (session, args):
+        row = (await session.execute(_WINDOW_STUDY_SNAPSHOT, {
+            **args, **_study_time_memberships(request, aggregate),
+            "nonce": request.nonce, "aggregate": aggregate, "row_limit": MAX_WINDOW_PARTS + 1,
+        })).mappings().one()
+        require_valid_projection(row["error"])
+        try:
+            if not aggregate:
+                return CourseVisitorCandidates(course_id=grant.course_id, subject_digests=row["subject_digests"])
+            period = effective_window_period(start, request.at, row["confirmed_as_of"])
+            return _daily_report(grant.course_id, first, row["daily"], period={
+                "from_time": start, "to_time": request.at, **period.as_dict(),
+            })
+        except (ValueError, TypeError, KeyError):
+            raise ProjectionUnavailable() from None
+
+
+def _study_time_memberships(request, aggregate):
+    return {
+        key: getattr(request, key) if aggregate else []
+        for key in ("active_subscriptions", "inactive_subscriptions", "excluded_subjects")
+    }
+
+
+def _daily_report(course_id, first, rows, *, period=None):
     observed = {day["date"]: day for day in rows}
     if len(observed) != len(rows) or len(rows) > 30:
         raise ValueError("invalid observed day count")
@@ -165,4 +264,6 @@ def _daily_report(course_id, first, rows):
         })
     if observed:
         raise ValueError("unexpected study date")
+    if period is not None:
+        return CourseWindowStudyTimeReport(course_id=course_id, daily=daily, **period)
     return CourseStudyTimeReport(course_id=course_id, daily=daily)

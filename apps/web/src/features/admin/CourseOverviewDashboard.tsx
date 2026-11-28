@@ -4,6 +4,7 @@ import "./course-overview-trends.css";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { BookOpenCheck, Clock3, Users } from "lucide-react";
 import { useCourseStudyTime, type CourseStudyTimeContext, type StudyTimeDay } from "./course-study-time";
+import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 
 type SubscriptionGroup = "with_subscription" | "without_subscription";
 type TrendMode = "all" | SubscriptionGroup;
@@ -361,11 +362,18 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
   const isStudyTime = metric === "studyTime";
   const studyTime = useCourseStudyTime(isStudyTime ? studyTimeContext : undefined);
   const migratedTime = trends?.estimated_completion_time;
+  const measuredByWindow = studyTime.view.status === "available" && studyTime.view.measurementWindow !== undefined;
   const studyTimeDaily = useMemo(() => {
     if (!isStudyTime || studyTime.view.status === "denied") return [];
+    if (studyTime.view.status === "available" && measuredByWindow) return studyTime.view.daily.map(toStudyTimeChartDay);
     return mergeStudyTimeDays(studyTime.view.status === "available" ? studyTime.view.daily : [],
       migratedTime?.status === "available" ? migratedTime.daily : []);
-  }, [isStudyTime, migratedTime, studyTime.view]);
+  }, [isStudyTime, measuredByWindow, migratedTime, studyTime.view]);
+  const historicalTime = useMemo(() => {
+    if (!measuredByWindow || migratedTime?.status !== "available") return 0;
+    const dates = new Set(studyTimeDaily.map(day => day.date));
+    return migratedTime.daily.reduce((total, day) => total + (dates.has(day.date) ? dailyValue(day, mode) ?? 0 : 0), 0);
+  }, [measuredByWindow, migratedTime, mode, studyTimeDaily]);
   const trend = isStudyTime ? undefined : trends?.[metric];
   const daily = isStudyTime ? studyTimeDaily : trend?.status === "available" ? trend.daily : [];
   const quality = isStudyTime ? "unknown" : trend?.quality;
@@ -398,6 +406,8 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
               ))}
             </div>}
           </div>
+          {isStudyTime && studyTime.view.status === "available" && <MeasurementWindowNote report={studyTime.view.measurementWindow} className="admin-note" />}
+          {historicalTime > 0 && <p className="admin-note">Условное время по истории завершений {formatDuration(historicalTime)}</p>}
           {daily.length > 0 ? (
             <TrendChart key={`${metric}:${mode}`} daily={daily} title={title} mode={mode} emptyMessage={emptyMessage} quality={quality} isStudyTime={isStudyTime} />
           ) : timeStatus === "error" ? (

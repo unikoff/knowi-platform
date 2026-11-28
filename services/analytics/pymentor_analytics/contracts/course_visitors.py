@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from pymentor_analytics.contracts.v2 import Contract, Identifier
+from pymentor_analytics.contracts.v2 import AwareTime, Contract, Identifier
 
 MOSCOW = timezone(timedelta(hours=3))
 MAX_MEMBERSHIPS = 1000
@@ -122,3 +122,12 @@ class CourseStudyTimeReport(Contract):
     course_id: Identifier
     quality: Literal["unknown"] = "unknown"
     daily: Annotated[list[CourseStudyTimeDay], Field(min_length=30, max_length=30)]
+
+
+class CourseWindowStudyTimeReport(CourseStudyTimeReport):
+    from_time: AwareTime
+    to_time: AwareTime
+    effective_from_time: AwareTime
+    effective_to_time: AwareTime
+    current_slot_partial: bool
+    confirmed_as_of: AwareTime

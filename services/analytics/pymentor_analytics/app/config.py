@@ -44,6 +44,9 @@ class Settings(BaseModel):
     catalog_enabled: bool = False
     catalog_namespace: str | None = None
     windows_intake_enabled: bool = False
+    windows_authoritative_enabled: bool = False
+    activity_windows_only: bool = False
+    analytics_legacy_intake_closed: bool = False
     windows_reconciliation_enabled: bool = False
     windows_reconciliation_proof_file: Path | None = None
     windows_all_eligible: bool = False
@@ -279,6 +282,9 @@ def catalog_config(settings, role):
 
 
 def activity_projection_config(settings, role):
+    # Dormant R1 values can remain in the shared rollout configuration.
+    if settings.activity_windows_only:
+        return None
     if role == "processor" and settings.issuer_mode == "production" and (
         settings.processor_generic_worker_enabled
         or (settings.processor_bucket_worker_enabled and not settings.activity_projection_enabled)
@@ -318,8 +324,10 @@ def local_deletion_config(settings, role):
         if (source.hostname != status.hostname or source.port != status.port or source.path != status.path
                 or unquote(status.username or "") != name + "_transfer_status"):
             raise ValueError("invalid local deletion configuration")
-        if settings.issuer_mode == "local" and role == "query" and not (settings.activity_projection_enabled and settings.activity_day_query_enabled):
-            raise ValueError("local query requires day projection")
+        if (settings.issuer_mode == "local" and role == "query"
+                and not (settings.activity_windows_only
+                         or (settings.activity_projection_enabled and settings.activity_day_query_enabled))):
+            raise ValueError("local query requires a configured activity report source")
     elif role == "privacy":
         if settings.core_deletion_status_database_url is not None or settings.core_deletion_relay_json is None:
             raise ValueError("invalid local deletion configuration")
@@ -345,13 +353,15 @@ def load_settings(role: str, environ: Mapping[str, str] | None = None) -> Settin
         key = prefix + (name.removeprefix("processor_") if role == "processor" else name).upper()
         if key in env:
             fields[name] = env[key]
-    for name in ("windows_intake_enabled", "windows_reconciliation_enabled",
-                 "windows_all_eligible", "windows_cohort", "windows_t0"):
-        if prefix + name.upper() in env:
+    for name in ("windows_intake_enabled", "windows_authoritative_enabled", "windows_reconciliation_enabled",
+                 "windows_all_eligible", "windows_cohort", "windows_t0", "activity_windows_only",
+                 "analytics_legacy_intake_closed"):
+        shared_name = name.removeprefix("analytics_").upper()
+        if prefix + shared_name in env or prefix + name.upper() in env:
             raise ValueError("windows configuration must be shared")
-        key = "ANALYTICS_" + name.upper()
+        key = "ANALYTICS_" + shared_name
         if key in env and (name != "windows_t0" or env[key]):
-            if (name.endswith("_enabled") or name == "windows_all_eligible") and env[key] not in {"0", "1"}:
+            if name not in {"windows_cohort", "windows_t0"} and env[key] not in {"0", "1"}:
                 raise ValueError("invalid windows feature flag")
             fields[name] = env[key]
     if "ANALYTICS_WINDOWS_RECONCILIATION_PROOF_FILE" in env:

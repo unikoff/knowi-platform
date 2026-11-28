@@ -1,4 +1,5 @@
 import type { ActivityChaptersFilters, ActivityChaptersReport, ActivityDetailsFilters, ActivityDetailsReport, ActivityLifetimeOutlineFilters, ActivityMetrics, ActivityOutlineLesson, ActivityOutlineReport, ActivityReportFilters, ActivityReportV1, CalendarActivityDelta, CalendarValidators, StudentActivityFilters, StudentActivityTarget } from "./types";
+import { readMeasurementWindow } from "./measurement-window";
 
 export class AnalyticsReportError extends Error {
   constructor(readonly kind: "denied" | "unavailable" | "invalid_response", readonly studentSearchRequired = false) {
@@ -35,7 +36,7 @@ function validDetails(v: unknown, f: ActivityDetailsFilters): v is ActivityDetai
 }
 function validReport(v: unknown, f: ActivityReportFilters): v is ActivityReportV1 {
   if (!object(v) || v.schema_version !== 1 || v.metric_version !== "activity-v1" || v.timezone !== "Europe/Moscow" || !["ok", "no_data", "stale", "unavailable"].includes(String(v.status)) || !["complete", "partial", "unknown"].includes(String(v.quality)) || v.course_id !== (f.course_id || null) || !utc(v.from_time) || !utc(v.to_time) || Date.parse(v.from_time) !== Date.parse(f.from_time) || Date.parse(v.to_time) !== Date.parse(f.to_time) || !(v.as_of === null || timestamp(v.as_of)) || !(v.lag_seconds === null || safeInt(v.lag_seconds)) || !Array.isArray(v.daily) || v.daily.length > 32) return false;
-  if (v.totals !== null && !values(v.totals)) return false;
+  if (readMeasurementWindow(v) === null || (v.totals !== null && !values(v.totals))) return false;
   if (v.status === "unavailable" && (v.totals !== null || v.quality !== "unknown" || v.daily.length)) return false;
   if (v.status === "ok" && v.totals === null) return false;
   if (v.status === "no_data" && (v.quality !== "complete" || !values(v.totals) || v.as_of === null || Object.values(v.totals).some(n => n !== 0))) return false;
@@ -152,7 +153,8 @@ function validCalendarDelta(result: unknown): result is CalendarActivityDelta {
   if (!object(result) || !revision(result.history_generation) || !(result.as_of === null || timestamp(result.as_of))
       || !Array.isArray(result.reused_dates) || result.reused_dates.length > 28 || !result.reused_dates.every(date)
       || !Array.isArray(result.revisions) || result.revisions.length > 28 || !Array.isArray(result.daily) || result.daily.length > 31) return false;
-  return result.revisions.every(item => object(item) && date(item.date) && (item.token === null || revision(item.token)))
+  return readMeasurementWindow(result) !== null
+    && result.revisions.every(item => object(item) && date(item.date) && (item.token === null || revision(item.token)))
     && result.daily.every(item => object(item) && date(item.date) && values(item) && item.unique_visitors <= 1);
 }
 
@@ -187,6 +189,7 @@ function validChapterInput(f: ActivityChaptersFilters): boolean {
 }
 function validChapters(v: unknown, f: ActivityChaptersFilters): v is ActivityChaptersReport & Record<string, unknown> {
   if (!object(v) || v.course_id !== f.course_id || !utc(v.from_time) || !utc(v.to_time) || Date.parse(v.from_time) !== Date.parse(f.from_time) || Date.parse(v.to_time) !== Date.parse(f.to_time) || !["ok", "no_data", "stale", "unavailable"].includes(String(v.status)) || !["complete", "partial", "unknown"].includes(String(v.quality)) || !(v.as_of === null || timestamp(v.as_of)) || !Array.isArray(v.chapters) || v.chapters.length !== f.chapters.length) return false;
+  if (readMeasurementWindow(v) === null) return false;
   const expected = new Set(f.chapters.map(c => c.chapter_id));
   for (const c of v.chapters) {
     if (!object(c) || typeof c.chapter_id !== "string" || !expected.delete(c.chapter_id) || ![c.active_ms, c.theory_ms, c.practice_ms].every(n => n === null || safeInt(n))) return false;

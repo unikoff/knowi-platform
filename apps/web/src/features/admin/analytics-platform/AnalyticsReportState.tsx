@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 export type AnalyticsReportViewState =
   | { status: "loading" }
   | { status: "error"; message: string; retry?: () => void }
-  | { status: "empty"; message: string }
+  | { status: "empty"; message: string; details?: ReactNode }
   | { status: "unavailable"; message: string }
   | { status: "ready"; freshness?: string; partial?: string };
 
@@ -17,6 +17,7 @@ export function AnalyticsReportState({ title, state, children }: Props) {
     {state.status === "loading" && <p className="admin-note" role="status">Загружаем показатели…</p>}
     {state.status === "error" && <><p className="form-error" role="alert">{state.message}</p>{state.retry && <button className="admin-scoped-button" type="button" onClick={state.retry}>Повторить</button>}</>}
     {(state.status === "empty" || state.status === "unavailable") && <p className="admin-overview__empty">{state.message}</p>}
+    {state.status === "empty" && state.details}
     {state.status === "ready" && <>
       {state.partial && <p className="admin-note" role="status">{state.partial}</p>}
       {state.freshness && <p className="admin-note">{state.freshness}</p>}

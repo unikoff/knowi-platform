@@ -332,3 +332,72 @@ def test_window_budget_retires_inactive_lifecycles(monkeypatch):
     from pymentor_analytics.modules.collector.ports import IntakeOverloaded
     with pytest.raises(IntakeOverloaded):
         budget.admit("new")
+
+
+
+def test_authoritative_probe_and_claim_require_private_proof(config, sample):
+    from pymentor_analytics.contracts.windows_r2 import (
+        OwnershipClock, WindowOwnership, WindowOwnershipGrant, iso_ms, receive_owned_snapshot,
+    )
+    from pymentor_analytics.contracts.windows_v1 import WindowSnapshot, window_bounds
+    from pymentor_analytics.modules.collector.api.windows_router import OWNERSHIP_PATH
+    from uuid import UUID
+
+    pg_now = datetime(2026, 11, 28, 6, 10, tzinfo=timezone.utc)
+
+    class OwnerStore(MemoryStore):
+        async def probe_ownership_clock(self, student):
+            assert student == UUID(FIXTURE["student_id"])
+            return OwnershipClock(ownership_server_time=pg_now)
+
+        async def claim_ownership(self, student, request):
+            self.calls.append((student, request))
+            return WindowOwnershipGrant(writer_id=request.writer_id, writer_generation=8, current=True,
+                                        valid_from=pg_now, valid_until=pg_now + timedelta(days=7),
+                                        ownership_server_time=pg_now)
+
+        async def write_window(self, key, snapshot, *, received_at):
+            self.calls.append((key, snapshot))
+            start, _ = window_bounds(key)
+            owner = WindowOwnership(writer_id=snapshot.writer_id, writer_generation=8, current=True,
+                                    valid_from=start, valid_until=start + timedelta(days=7))
+            return receive_owned_snapshot(WindowState(), snapshot, owner=owner, now=received_at)
+
+    store = OwnerStore()
+    signer, settings = config
+    app = runtime(config, store)
+    request = {"protocol_version": 1, "writer_id": FIXTURE["grants"]["A"]["writer_id"],
+               "writer_generation": FIXTURE["grants"]["A"]["writer_generation"]}
+    with TestClient(app) as client:
+        # Test the signed HTTP handler with injected seams. The real adapter,
+        # readiness SQL, RBAC and purge run in test_authoritative_writer_pg.
+        app.state.settings = settings.model_copy(update={"windows_authoritative_enabled": True})
+        probe = json.dumps({**request, "ownership": "probe"}).encode()
+        raw, headers = credentials(signer, probe, omit_proof=True)
+        assert client.post(OWNERSHIP_PATH, content=raw, headers=headers).status_code == 401
+        raw, headers = credentials(signer, probe)
+        reply = client.post(OWNERSHIP_PATH, content=raw, headers=headers)
+        assert reply.status_code == 200
+        assert reply.json() == {"ownership_ready": True, "ownership_server_time": "2026-11-28T06:10:00.000Z"}
+        assert store.calls == []
+        raw, headers = credentials(signer, json.dumps({**request, "ownership": "claim"}).encode())
+        reply = client.post(OWNERSHIP_PATH, content=raw, headers=headers)
+        assert reply.status_code == 200 and reply.json()["writer_generation"] == 8
+        assert reply.json()["ownership_server_time"] == reply.json()["valid_from"] == "2026-11-28T06:10:00.000Z"
+        assert store.calls[0][0] == UUID(FIXTURE["student_id"])
+        owned = copy.deepcopy(sample)
+        row = owned["windows"][0]
+        start, end = window_bounds(WindowSnapshot.model_validate_json(json.dumps(row)))
+        row.update(writer_generation=8, server_epoch=8, active_from=iso_ms(start), active_through=iso_ms(end))
+        response = post(client, config, owned, changed={"writer_generation": 8})
+        ack = response.json()["items"][0]
+        assert (response.status_code, ack["status"]) == (200, "committed")
+        assert ack["confirmed_contribution"]["stats"] == ack["confirmed"]["stats"]
+        assert ack["payload_hash"] == ack["confirmed_contribution"]["payload_hash"]
+        assert post(client, config, {**owned, "receipt_only": True}).status_code == 400
+    assert len(store.calls) == 2
+
+    original = MemoryStore()
+    with TestClient(runtime(config, original)) as client:
+        assert post(client, config, {"receipt_only": True, **sample}).status_code == 404
+    assert original.calls == []

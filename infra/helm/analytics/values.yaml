@@ -49,6 +49,9 @@ browserCollection:
   enabled: false # Prepared only; enable after restore quarantine verification.
 studentWindows:
   intakeEnabled: false
+  legacyIntakeClosed: false # Close browser v2 ingress, then capture and reconcile the final cut.
+  authoritativeEnabled: false # Only after the final cut and the new writer's ownership boundary.
+  activityWindowsOnly: false # Switch reports and stop legacy projection workers after source publication.
   reconciliationEnabled: false
   allEligible: false
   cohort: ""

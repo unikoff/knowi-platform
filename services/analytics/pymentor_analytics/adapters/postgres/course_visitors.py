@@ -1,4 +1,5 @@
-"""Read only accepted visits for the authorized course under the deletion barrier."""
+"""Read accepted course presence under the subject deletion barrier."""
+from contextlib import asynccontextmanager
 from datetime import datetime, time as day_time, timedelta
 import time
 
@@ -11,6 +12,8 @@ from pymentor_analytics.contracts.course_visitors import (
 from pymentor_analytics.contracts.locking_v1 import subject_lock_key
 from pymentor_analytics.contracts.privacy_v1 import PrivacyUnavailable
 from pymentor_analytics.adapters.postgres.activity_reports import ReportLimitExceeded
+from pymentor_analytics.adapters.postgres.activity_projection_reports import ProjectionUnavailable
+from pymentor_analytics.modules.analytics.reports.window_period import effective_window_period
 
 MAX_FACTS = 300_000
 
@@ -66,10 +69,10 @@ WITH sample AS MATERIALIZED (
     FROM (SELECT DISTINCT subject_ref FROM visit_days) AS visitors
 )
 """
-_DISCOVER = text(_VISIT_SNAPSHOT + """
+_VISITOR_DISCOVERY = """
 SELECT c.error, d.digest FROM check_scope c LEFT JOIN visitor_digests d ON c.error IS NULL
-""")
-_SUMMARY = text(_VISIT_SNAPSHOT + """
+"""
+_VISITOR_SUMMARY = """
 , memberships AS MATERIALIZED (
     SELECT subject_ref, CASE
         WHEN digest = ANY(CAST(:active_subscriptions AS text[])) THEN TRUE
@@ -92,7 +95,43 @@ _SUMMARY = text(_VISIT_SNAPSHOT + """
 )
 SELECT c.error, v.day, v.with_subscription, v.without_subscription
 FROM membership_check c LEFT JOIN counts v ON c.error IS NULL
+"""
+_DISCOVER = text(_VISIT_SNAPSHOT + _VISITOR_DISCOVERY)
+_SUMMARY = text(_VISIT_SNAPSHOT + _VISITOR_SUMMARY)
+
+_WINDOW_VISITS = """
+    SELECT DISTINCT p.subject_ref, p.activity_date AS day
+    FROM analytics.student_activity_presence p
+    LEFT JOIN analytics.subject_fences f USING (subject_ref)
+    WHERE p.course_id = :course AND p.activity_date >= :first
+      AND (p.activity_date, p.slot_no) <= (:last_date, :last_slot)
+      AND p.first_confirmed_at <= :at AND f.deleted IS DISTINCT FROM TRUE
+"""
+_WINDOW_VISITOR_CANDIDATES = text("""
+    SELECT DISTINCT subject_ref FROM (""" + _WINDOW_VISITS + """) AS visits
+    ORDER BY subject_ref LIMIT :subject_limit
 """)
+_WINDOW_VISIT_SNAPSHOT = """
+WITH visit_days AS MATERIALIZED (""" + _WINDOW_VISITS + """ LIMIT :row_limit),
+check_scope AS MATERIALIZED (
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM analytics.subject_fences WHERE subject_ref = :actor AND deleted)
+            THEN 'actor_deleted'
+        WHEN NOT EXISTS (
+            SELECT 1 FROM analytics.student_activity_readiness
+            WHERE singleton AND source_ready AND generation = :expected_generation
+        ) THEN 'projection_unavailable'
+        WHEN (SELECT count(*) FROM visit_days) >= :row_limit
+          OR EXISTS (SELECT 1 FROM visit_days WHERE NOT (subject_ref = ANY(CAST(:locked AS uuid[]))))
+            THEN 'snapshot_changed_or_limit'
+    END AS error
+), visitor_digests AS MATERIALIZED (
+    SELECT subject_ref, encode(sha256(convert_to(:nonce || CAST(subject_ref AS text), 'UTF8')), 'hex') AS digest
+    FROM (SELECT DISTINCT subject_ref FROM visit_days) AS visitors
+)
+"""
+_WINDOW_DISCOVER = text(_WINDOW_VISIT_SNAPSHOT + _VISITOR_DISCOVERY)
+_WINDOW_SUMMARY = text(_WINDOW_VISIT_SNAPSHOT + _VISITOR_SUMMARY)
 
 
 async def _read_snapshot(database, grant, request, statement, *, memberships=None):
@@ -136,14 +175,22 @@ async def _read_snapshot(database, grant, request, statement, *, memberships=Non
 
 async def discover_course_visitor_candidates(database, grant, request):
     _, rows = await _read_snapshot(database, grant, request, _DISCOVER)
-    return CourseVisitorCandidates(course_id=grant.course_id,
-                                   subject_digests=sorted(row["digest"] for row in rows if row["digest"] is not None))
+    return _visitor_candidates(grant.course_id, rows)
 
 
 async def read_course_visitor_report(database, grant, request):
     first, rows = await _read_snapshot(database, grant, request, _SUMMARY, memberships={
         "active_subscriptions": request.active_subscriptions, "inactive_subscriptions": request.inactive_subscriptions,
     })
+    return _visitor_report(grant.course_id, first, rows)
+
+
+def _visitor_candidates(course_id, rows):
+    return CourseVisitorCandidates(course_id=course_id,
+                                   subject_digests=sorted(row["digest"] for row in rows if row["digest"] is not None))
+
+
+def _visitor_report(course_id, first, rows):
     counts = {row["day"]: row for row in rows}
     daily = []
     for offset in range(30):
@@ -154,4 +201,72 @@ async def read_course_visitor_report(database, grant, request):
             "with_subscription": (values["with_subscription"] or None) if values else None,
             "without_subscription": (values["without_subscription"] or None) if values else None,
         })
-    return CourseVisitorReport(course_id=grant.course_id, daily=daily)
+    return CourseVisitorReport(course_id=course_id, daily=daily)
+
+
+@asynccontextmanager
+async def guarded_window_course_snapshot(database, grant, candidate_query, params):
+    from pymentor_analytics.adapters.postgres.student_window_reports import (
+        lock_window_report_subjects, require_window_readiness,
+    )
+
+    if database.transaction_guard is None:
+        raise PrivacyUnavailable()
+    async with database.transaction() as session:
+        generation = (await require_window_readiness(session))["generation"]
+        candidates = (await session.execute(candidate_query, {
+            **params, "subject_limit": MAX_MEMBERSHIPS + 1,
+        })).scalars().all()
+        if len(candidates) > MAX_MEMBERSHIPS:
+            raise ReportLimitExceeded()
+        await lock_window_report_subjects(database, session, {*candidates, grant.sub})
+        if time.time() >= grant.exp:
+            raise AuthorizationError()
+        yield session, {**params, "actor": grant.sub, "locked": candidates, "expected_generation": generation}
+        await database.transaction_guard(session)
+    if time.time() >= grant.exp:
+        raise AuthorizationError()
+
+
+class PostgresCourseWindowReports:
+    def __init__(self, database):
+        self.database = database
+
+    async def _read_visits(self, grant, request, statement, **memberships):
+        first = request.at.astimezone(MOSCOW).date() - timedelta(days=29)
+        start = datetime.combine(first, day_time.min, tzinfo=MOSCOW)
+        last_date, last_slot = effective_window_period(start, request.at, request.at).last_key
+        params = {
+            "course": grant.course_id, "at": request.at, "first": first,
+            "last_date": last_date, "last_slot": last_slot,
+        }
+        async with guarded_window_course_snapshot(self.database, grant, _WINDOW_VISITOR_CANDIDATES, params) as (
+            session, args,
+        ):
+            rows = (await session.execute(statement, {
+                **args, **memberships, "nonce": request.nonce, "row_limit": 30 * MAX_MEMBERSHIPS + 1,
+            })).mappings().all()
+            if rows[0]["error"] == "actor_deleted":
+                raise AuthorizationError()
+            if rows[0]["error"] == "projection_unavailable":
+                raise ProjectionUnavailable()
+            if rows[0]["error"] is not None:
+                raise ReportLimitExceeded()
+        return first, rows
+
+    async def discover_visitors(self, grant, request):
+        _, rows = await self._read_visits(grant, request, _WINDOW_DISCOVER)
+        return _visitor_candidates(grant.course_id, rows)
+
+    async def read_visitors(self, grant, request):
+        first, rows = await self._read_visits(
+            grant, request, _WINDOW_SUMMARY,
+            active_subscriptions=request.active_subscriptions,
+            inactive_subscriptions=request.inactive_subscriptions,
+        )
+        return _visitor_report(grant.course_id, first, rows)
+
+    async def read_study_time(self, grant, request):
+        from pymentor_analytics.adapters.postgres.course_study_time import read_window_course_study_time
+
+        return await read_window_course_study_time(self.database, grant, request)

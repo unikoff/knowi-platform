@@ -6,6 +6,7 @@
         "invalid_request",
         "unauthorized",
         "forbidden",
+        "legacy_ingress_closed",
         "too_large",
         "rate_limited",
         "unavailable"

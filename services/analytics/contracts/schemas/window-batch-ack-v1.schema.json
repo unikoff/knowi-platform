@@ -135,7 +135,8 @@
             "too_large",
             "future_clock",
             "too_late",
-            "privacy_forbidden"
+            "privacy_forbidden",
+            "outside_ownership"
           ],
           "title": "Code",
           "type": "string"

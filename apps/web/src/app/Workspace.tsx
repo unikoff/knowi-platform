@@ -56,9 +56,17 @@ export function Workspace({ user, courseId, onUserChange, onLogout, onRequireAut
   useRecordActivityVisit(sources.legacy ? user?.id ?? null : null);
   const canTrackLesson = useCallback((target: LessonTarget) => Boolean(publishedCatalog?.lessons.has(target.lessonId) && isTrackableLesson(target, course, user)),
     [publishedCatalog, course.tracksLoaded, course.tracksError, course.courses, course.materials, user?.id, user?.has_active_subscription]);
-  const analytics = useAnalyticsTrackerIdentity({ enabled: sources.tracker || toolsEnabled, windowsEnabled, toolsEnabled, identityKey: user ? userKey : null, role: user?.role ?? null,
+  const analytics = useAnalyticsTrackerIdentity({ enabled: sources.tracker || toolsEnabled, windowsEnabled, toolsEnabled,
+    v2Enabled: import.meta.env.VITE_ANALYTICS_V2_WRITE_ENABLED !== "false",
+    ownershipEnabled: import.meta.env.VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED === "true",
+    presenceEnabled: import.meta.env.VITE_ANALYTICS_PRESENCE_ENABLED === "true",
+    identityKey: user ? userKey : null, role: user?.role ?? null,
     subjectRef: user?.account_ref ?? null,
     courseId, catalogVersion: sources.tracker || windowsEnabled ? publishedCatalog?.version ?? null : null, canTrackLesson, baseUrl: analyticsBase });
+  const { onCourseOpened } = analytics;
+  useEffect(() => {
+    if (publishedCatalog && user?.role === "user") onCourseOpened();
+  }, [courseId, publishedCatalog, user?.role, onCourseOpened]);
   const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 900px)").matches);
   const [activePanel, setActivePanel] = useState<ActiveWorkspacePanel>();
   const [accountTool, setAccountTool] = useState<ToolId>("account-statistics");

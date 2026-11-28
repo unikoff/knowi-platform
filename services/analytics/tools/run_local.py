@@ -17,6 +17,7 @@ import check_k3s
 from pydantic import SecretStr
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pymentor_analytics.adapters.auth.config import load_manifest
+from pymentor_analytics.adapters.privacy_authority.client import AuthorityConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
@@ -51,21 +52,28 @@ def trust_manifest():
     return raw, fingerprint
 
 
-def trust_override_document(manifest):
-    value = manifest.replace("$", "$$")  # Compose interpolation must preserve the source value.
+def trust_override_document(manifest, *, windows_only=False):
+    environment = {}
+    if manifest is not None:
+        # Compose interpolation must preserve the source value.
+        environment["ANALYTICS_TRUST_MANIFEST_JSON"] = manifest.replace("$", "$$")
+    if windows_only:
+        environment["ANALYTICS_ACTIVITY_WINDOWS_ONLY"] = "1"
+        environment["ANALYTICS_PRIVACY_AUTHORITY_JSON"] = (
+            "${ANALYTICS_PRIVACY_AUTHORITY_JSON:?Set the synthetic Privacy authority configuration}"
+        )
     return {"x-analytics-local-generated": {"version": 1}, "services": {
-        role: {"environment": {"ANALYTICS_TRUST_MANIFEST_JSON": value}}
-        for role in ("collector", "processor", "query")}}
+        role: {"environment": environment} for role in ("collector", "processor", "query")}}
 
 
-def write_trust_override(manifest):
+def write_trust_override(manifest, *, windows_only=False):
     if TRUST_OVERRIDE.is_symlink() or TRUST_OVERRIDE.parent.is_symlink():
         raise ValueError("unsafe trust override path")
     if TRUST_OVERRIDE.exists():
         existing = json.loads(TRUST_OVERRIDE.read_text(encoding="utf-8"))
         if existing.get("x-analytics-local-generated") != {"version": 1}:
             raise ValueError("trust override is not managed by this tool")
-    document = trust_override_document(manifest)
+    document = trust_override_document(manifest, windows_only=windows_only)
     temporary = TRUST_OVERRIDE.with_name(TRUST_OVERRIDE.name + ".pending")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -286,6 +294,19 @@ def verify_running_trust(env, override, expected, *, timeout=15):
             time.sleep(0.2)
 
 
+def window_authority(revision):
+    retired = revision == runtime.RETIREMENT_REVISION
+    windows_only = os.environ.get("ANALYTICS_ACTIVITY_WINDOWS_ONLY", "1" if retired else "0")
+    if windows_only not in {"0", "1"} or (retired and windows_only != "1"):
+        raise ValueError("the retired schema requires the windows runtime profile")
+    if windows_only == "0":
+        return None
+    authority = os.environ.get("ANALYTICS_PRIVACY_AUTHORITY_JSON")
+    if authority is None or not AuthorityConfig.from_json(authority).fixture_mode:
+        raise ValueError("the local windows profile requires a synthetic Privacy authority")
+    return authority
+
+
 def start():
     with runtime.operation_lock():
         record = runtime.read_record()
@@ -293,15 +314,22 @@ def start():
             raise ValueError("migration outcome unresolved")
         history = runtime.schema_history()
         revision = runtime.current_revision(runtime.verify_database(db.config(runtime.CONNECTION), record), history[1])
-        if revision != history[0]:
+        compatible = runtime.schema_history(runtime.COMPATIBLE_REVISION)[0]
+        if revision not in {compatible, runtime.RETIREMENT_REVISION}:
             raise ValueError("explicit schema upgrade required")
         manifest = trust_manifest()
+        authority = window_authority(revision)
         env = compose_env(record)
+        if authority is not None:
+            env["ANALYTICS_PRIVACY_AUTHORITY_JSON"] = authority
         check_k3s.local_docker_env()
         verify_project()
         source_fingerprint = runtime_files_fingerprint(ROOT)
         env["ANALYTICS_IMAGE"] = resolve_verified_image(env["ANALYTICS_IMAGE"], history, source_fingerprint)
-        override = write_trust_override(manifest[0]) if manifest is not None else None
+        if authority is not None:
+            override = write_trust_override(manifest[0] if manifest is not None else None, windows_only=True)
+        else:
+            override = write_trust_override(manifest[0]) if manifest is not None else None
         config = json.loads(compose(["config", "--format", "json"], env, override=override))
         required = required_app_memory(config)
         if check_k3s.available_memory() < required:
@@ -346,6 +374,15 @@ def main():
         compose(["stop"], env)
         print("Application containers stopped; database and volumes retained.")
     else:
+        if runtime.RECORD.exists():
+            record = runtime.read_record()
+            if record["state"] == "ready":
+                revision = runtime.current_revision(runtime.verify_database(db.config(runtime.CONNECTION), record),
+                                                    runtime.schema_history()[1])
+                profile = "legacy retirement applied" if revision == runtime.RETIREMENT_REVISION else "legacy storage retained"
+                print(f"Database schema {revision} ({profile})")
+            else:
+                print("Database schema migration is unresolved.")
         output = compose(["ps", "--all", "--format", "json"], env)
         rows = compose_rows(output)
         for row in rows:

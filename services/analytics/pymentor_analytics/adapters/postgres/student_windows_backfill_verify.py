@@ -2,6 +2,7 @@
 import asyncio
 import json
 from collections import Counter, defaultdict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pymentor_analytics.adapters.postgres.student_windows_backfill import (
     FACTS, FENCES, GATE, JOURNAL, KEY, MEASURED, SCHEMA_READY, WORK, BackfillError, json_digest, stat_values,
@@ -17,6 +19,7 @@ from pymentor_analytics.adapters.postgres.student_windows_backfill_coverage impo
     CORE_QUERIES, CoreMeasure, CoreObservation, Measure, check_core_url, inspect_core,
 )
 from pymentor_analytics.adapters.postgres.student_windows_backfill_oracle import read_independent_stats
+from pymentor_analytics.adapters.postgres.privacy import _CONTROL_LOCK
 from pymentor_analytics.contracts.core_transfer_v1 import fingerprint, validate_event
 from pymentor_analytics.contracts.v2 import AcceptedEvent, canonical_hash
 from pymentor_analytics.contracts.windows_v1 import WindowKey, WindowStat, canonical_stats
@@ -52,6 +55,42 @@ KNOWN_NONWINDOW = {
     ("core_transfer_v1", "task_progress"): "trusted_task_progress",
 }
 MEASURED_KINDS = {("browser_v2", "activity_segment"), ("browser_tool_v1", "tool_segment")}
+
+# a017 retains the old raw table while newer trusted Core writes use the
+# separate source. Overlapping primary identities must be byte-equivalent on
+# the accepted fields before deduplication. This is deliberately local to the
+# canonical verifier; the independent witness implements its own observation.
+SUCCESSOR_FACTS = f"""(
+    SELECT producer_namespace,event_id,subject_ref,source_kind,canonical_hash,hash_version,
+           accepted_event,course_id,catalog_version,lesson_id,started_at,received_at
+    FROM {FACTS}
+    UNION ALL
+    SELECT c.producer_namespace,c.event_id,c.subject_ref,c.source_kind,c.canonical_hash,c.hash_version,
+           c.accepted_event,NULL::varchar AS course_id,NULL::varchar AS catalog_version,
+           NULL::varchar AS lesson_id,NULL::timestamptz AS started_at,c.received_at
+    FROM analytics.core_activity_facts c
+    WHERE NOT EXISTS (SELECT FROM {FACTS} a
+                      WHERE (a.producer_namespace,a.event_id)=(c.producer_namespace,c.event_id))
+)"""
+SUCCESSOR_CONFLICT = text(f"""SELECT EXISTS (
+    SELECT FROM {FACTS} a JOIN analytics.core_activity_facts c USING (producer_namespace,event_id)
+    WHERE (a.subject_ref,a.source_kind,a.canonical_hash,a.hash_version,a.received_at,a.accepted_event)
+      IS DISTINCT FROM
+          (c.subject_ref,c.source_kind,c.canonical_hash,c.hash_version,c.received_at,c.accepted_event)
+)""")
+
+
+def fact_source(schema_revision):
+    if schema_revision == "a016":
+        return FACTS
+    if schema_revision == "a017":
+        return SUCCESSOR_FACTS
+    raise BackfillError("unsupported verification schema profile")
+
+
+async def check_successor_overlap(session):
+    if (await session.execute(SUCCESSOR_CONFLICT)).scalar_one():
+        raise BackfillError("trusted Core identity differs between raw and successor sources")
 
 
 @dataclass
@@ -91,9 +130,12 @@ class WindowTotals:
                     courses={key: value.result() for key, value in sorted(self.courses.items())})
 
 
-async def analytics_sources(session):
+async def analytics_sources(session, *, schema_revision="a016"):
     classes = defaultdict(Aggregate)
     days = [None, None]
+    if schema_revision == "a017":
+        await check_successor_overlap(session)
+    source = fact_source(schema_revision)
     facts = await session.stream(text(f"""SELECT subject_ref,producer_namespace,event_id,source_kind,
             COALESCE(accepted_event#>>'{{event,type}}',accepted_event->>'kind','') AS kind,
             EXISTS (SELECT FROM analytics.core_transfer_entities entity
@@ -105,7 +147,7 @@ async def analytics_sources(session):
                  WHEN accepted_event->>'kind' IN ('lesson_progress','task_progress')
                     THEN ((accepted_event#>>'{{payload,completed_at}}')::timestamptz AT TIME ZONE 'Europe/Moscow')::date
             END AS day, canonical_hash, course_id,catalog_version,lesson_id,started_at,received_at,accepted_event
-        FROM {FACTS} src WHERE {LIVE_FACT} ORDER BY producer_namespace,event_id"""))
+        FROM {source} src WHERE {LIVE_FACT} ORDER BY producer_namespace,event_id"""))
     async for row in facts:
         name = "measured" if (row.source_kind, row.kind) in MEASURED_KINDS else KNOWN_NONWINDOW.get(
             (row.source_kind, row.kind), "unsupported_or_unconfirmed_" + row.source_kind)
@@ -162,10 +204,13 @@ def _semantic_digest(subject, kind, body):
     return json_digest([str(subject), kind, key]), json_digest(value)
 
 
-async def latest_transfer_observation(session):
+async def latest_transfer_observation(session, *, schema_revision="a016"):
+    if schema_revision == "a017":
+        await check_successor_overlap(session)
+    source = fact_source(schema_revision)
     rows = await session.stream(text(f"""SELECT DISTINCT ON (e.subject_ref,e.entity_key,e.producer_namespace)
           src.accepted_event
-        FROM analytics.core_transfer_entities e JOIN {FACTS} src
+        FROM analytics.core_transfer_entities e JOIN {source} src
           USING (producer_namespace,event_id,subject_ref)
         WHERE src.source_kind='core_transfer_v1' AND e.canonical_hash=src.canonical_hash AND {LIVE_FACT}
         ORDER BY e.subject_ref,e.entity_key,e.producer_namespace,e.revision DESC"""))
@@ -183,9 +228,50 @@ async def latest_transfer_observation(session):
     return observed, len(conflicted)
 
 
-async def verify(backfill, *, core_sources=None, core_reader=None, witness=None, require_witness=True, details=None):
+@asynccontextmanager
+async def verification_session(database, schema_revision):
+    if schema_revision == "a016":
+        async with database.sessions.begin() as session:
+            yield session
+        return
+    if schema_revision != "a017":
+        raise BackfillError("unsupported verification schema profile")
+    # A session-level try lock is acquired and its transaction committed BEFORE
+    # opening the RR snapshot. A SELECT of a transaction lock inside RR may
+    # otherwise establish a stale snapshot just before concurrent DDL commits.
+    async with database.engine.connect() as connection:
+        locked = None
+        try:
+            locked = (await connection.execute(text("SELECT pg_try_advisory_lock_shared(:first,:second)"),
+                                               {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+            await connection.commit()
+            if locked is not True:
+                raise BackfillError("successor schema transition in progress")
+            async with AsyncSession(bind=connection, expire_on_commit=False) as session:
+                async with session.begin():
+                    yield session
+        finally:
+            if locked is None:
+                # Cancellation may hide a successfully acquired session lock.
+                await asyncio.shield(connection.invalidate())
+            elif locked is True:
+                try:
+                    await connection.rollback()
+                    released = (await connection.execute(text("SELECT pg_advisory_unlock_shared(:first,:second)"),
+                                {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+                    await connection.commit()
+                    if released is not True:
+                        raise BackfillError("successor schema lock release unconfirmed")
+                except BaseException:
+                    # Never return a possibly session-locked connection to a pool.
+                    await asyncio.shield(connection.invalidate())
+                    raise
+
+
+async def verify(backfill, *, core_sources=None, core_reader=None, witness=None, require_witness=True, details=None,
+                 schema_revision="a016"):
     guard = backfill.store._guard()
-    async with backfill.database.sessions.begin() as session:
+    async with verification_session(backfill.database, schema_revision) as session:
         await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         await guard(session)
         checkpoint = dict(await backfill._require_run(session, lock=False))
@@ -197,10 +283,10 @@ async def verify(backfill, *, core_sources=None, core_reader=None, witness=None,
             (SELECT v2_closed FROM {GATE} WHERE singleton) AS v2_closed"""),
             {"cut": checkpoint["accepted_position"]})).mappings().one()
         captured = (await session.execute(SCHEMA_READY)).scalar_one()
-        source, days = await analytics_sources(session)
+        source, days = await analytics_sources(session, schema_revision=schema_revision)
         conflicting_transfers = 0
         if core_reader is not None:
-            transfers, conflicting_transfers = await latest_transfer_observation(session)
+            transfers, conflicting_transfers = await latest_transfer_observation(session, schema_revision=schema_revision)
             core_sources = await asyncio.to_thread(core_reader, transfers)
         expected = WindowTotals()
         actual = WindowTotals()

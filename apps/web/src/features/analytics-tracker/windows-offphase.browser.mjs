@@ -7,6 +7,14 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.CORP604_PLAYWRIGHT_MODULE ?? 'playwright');
 const base = new URL('/src/features/analytics-tracker/windows-fixture.html', process.argv[2] ?? 'http://127.0.0.1:5514');
 assert.equal(base.hostname, '127.0.0.1');
+const v2Disabled = process.env.CORP609_V2_DISABLED === '1';
+const owned = process.env.CORP609_OWNERSHIP === '1';
+if (owned) {
+  base.searchParams.set('ownership', '1');
+  base.searchParams.set('presence', '1');
+  base.searchParams.set('corp598_witness', '1');
+}
+if (v2Disabled) base.searchParams.set('v2', '0');
 const port = Number(process.env.CORP604_DEBUG_PORT ?? 9557);
 assert.ok(Number.isInteger(port) && port > 1024 && port <= 65535);
 const start = Date.parse('2026-11-27T10:00:00+03:00');
@@ -40,6 +48,8 @@ try {
   const profile = browser.contexts()[0];
   const windows = [];
   const legacy = [];
+  let v2Grants = 0, ownershipClaimAt, probeServerTime;
+  const presence = [];
   const errors = [];
   await profile.route('**/api/analytics/**', async route => {
     try {
@@ -49,9 +59,24 @@ try {
       const browserTime = await page.evaluate(() => Date.now());
       const data = request.postDataJSON();
       if (path.endsWith('/grant') || path.endsWith('/grants/collect')) {
+        if (path.endsWith('/grants/collect')) v2Grants += 1;
         const grant = { grant: 'synthetic', subject_ref: subject, server_time: new Date(browserTime).toISOString(),
           expires_at: new Date(browserTime + 300_000).toISOString(), ...data };
+        if (owned && data.ownership) grant.ownership_server_time = new Date(browserTime).toISOString();
+        if (owned && data.ownership === 'probe') {
+          grant.ownership_ready = true;
+          probeServerTime = grant.ownership_server_time;
+        }
+        if (owned && (data.ownership === 'claim' || data.ownership === 'renew')) {
+          ownershipClaimAt ??= browserTime;
+          grant.writer_generation = 4;
+          grant.ownership = { valid_from: new Date(ownershipClaimAt).toISOString(),
+            valid_until: new Date(ownershipClaimAt + 7 * 86_400_000).toISOString(), server_epoch: 4, current: true };
+        }
         await route.fulfill({ status: 200, json: grant });
+      } else if (path.endsWith('/windows/presence')) {
+        presence.push(data);
+        await route.fulfill({ status: 204 });
       } else if (path.endsWith('/windows/batch')) {
         const snapshot = data.windows[0];
         const { activity_date, slot_no, writer_id, writer_generation, server_epoch, seq, client_final, stats } = snapshot;
@@ -59,8 +84,9 @@ try {
         const receipt = { writer_id, writer_generation, server_epoch, seq, payload_hash: digest };
         const ack = {
           index: 0, activity_date, slot_no, ...receipt, code: 'committed', status: 'committed',
-          confirmed: { ...receipt, stats, client_final, revision: seq, rebase_at: null },
+          confirmed: { ...receipt, stats, client_final, revision: seq, rebase_at: owned ? new Date(ownershipClaimAt).toISOString() : null },
         };
+        if (owned) ack.confirmed_contribution = { ...ack.confirmed };
         windows.push({ elapsed_ms: browserTime - start, snapshot, ack });
         await route.fulfill({ status: 200, json: { protocol_version: 1, items: [ack] } });
       } else {
@@ -85,11 +111,14 @@ try {
   const inspect = () => lesson.evaluate(() => window.windowFixture.inspect());
   assert.equal(await visible(), false);
   await lesson.locator('#start').evaluate(button => button.click());
-  await until(inspect, value => value?.ready);
-  assert.deepEqual((await inspect()).partition.windows, {});
+  if (!owned) {
+    await until(inspect, value => value?.ready);
+    assert.deepEqual((await inspect()).partition.windows, {});
+  }
   await lesson.clock.runFor(500);
   await lesson.bringToFront();
   await until(visible, Boolean);
+  if (owned) await until(inspect, value => value?.ready);
   const focusedAt = await lesson.evaluate(() => Date.now());
   for (let walked = 0; walked < 60_000; walked += 5000) {
     await lesson.clock.runFor(5000);
@@ -125,7 +154,29 @@ try {
   assert.deepEqual(errors, []);
   assert.equal(focusedAt, start);
   assert.equal(blurredAt, start + 60_000);
-  assert.equal(report.v2_active_ms, 60_000);
+  assert.equal(report.v2_active_ms, v2Disabled ? 0 : 60_000);
+  if (v2Disabled) assert.equal(v2Grants, 0);
+  if (owned) {
+    assert.equal(captured[0].snapshot.server_epoch, 4);
+    assert.equal(captured[0].snapshot.writer_generation, 4);
+    assert.equal(captured[0].snapshot.active_from, new Date(start).toISOString());
+    assert.equal(captured[0].snapshot.active_through, new Date(start + 60_000).toISOString());
+    await until(() => presence, values => values.some(item => item.lesson_id === '71') &&
+      values.some(item => item.course_id === 'backend' && item.tool_id === null));
+    const panel = lesson.locator('details[aria-label="Техническая квитанция активности"]');
+    const log = await until(() => panel.locator('pre').textContent().then(JSON.parse),
+      value => value.requests?.presence?.status === 204);
+    const { ownership_probe: probe, presence: opening } = log.requests;
+    assert.equal(new Date(probe.observed_at).toISOString(), probe.observed_at);
+    assert.equal(new Date(opening.observed_at).toISOString(), opening.observed_at);
+    assert.deepEqual(probe, {
+      status: 200, ready: true, observed_at: probe.observed_at, ownership_server_time: probeServerTime,
+    });
+    assert.deepEqual(opening, { status: 204, observed_at: opening.observed_at });
+    const requests = JSON.stringify(log.requests);
+    assert.equal(requests.includes(subject), false);
+    assert.equal(requests.includes('synthetic'), false);
+  }
   assert.deepEqual(captured.map(row => row.snapshot.stats[0].active_ms), [60_000]);
   assert.equal(captured[0].ack.confirmed.revision, 1);
 } finally {

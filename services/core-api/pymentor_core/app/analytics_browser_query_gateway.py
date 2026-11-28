@@ -85,7 +85,10 @@ async def browser_query(request: Request):
                     max_bytes=MAX_REPLY, verify=config["verify"], include_safe_headers=True)
     except TimeoutError:
         return collector._error(503, "Query unavailable")
-    if result is None or result[0] not in STATUSES:
+    # Older Query instances return 501 when the calendar delta projection is
+    # unavailable. The browser then fetches the same report with the ordinary GET.
+    calendar_unimplemented = result is not None and result[0] == 501 and request.url.path == PREFIX + "/calendar"
+    if result is None or (result[0] not in STATUSES and not calendar_unimplemented):
         return collector._error(503, "Query unavailable")
     return Response(result[1], status_code=result[0], media_type="application/json",
                     headers={"Cache-Control": "no-store", **result[2]})

@@ -20,6 +20,7 @@ from pymentor_core.modules.analytics_delivery import windows_grants as grants
 
 GRANT_PATH = "/api/analytics/windows/grant"
 BATCH_PATH = "/api/analytics/windows/batch"
+OWNERSHIP_PATH = "/api/analytics/windows/ownership"
 DEADLINE = 10.0
 MAX_REPLY = 256 * 1024
 MAX_IN_FLIGHT = 4
@@ -49,7 +50,14 @@ def configure(env):
         except ValueError:
             raise ValueError("Invalid local Analytics windows Collector") from None
         origin, verify = local, True
-    return {"policy": policy, "endpoint": origin + BATCH_PATH, "verify": verify, "slots": asyncio.Semaphore(MAX_IN_FLIGHT)}
+    authoritative = env.get("ANALYTICS_WINDOWS_AUTHORITATIVE_ENABLED", "0")
+    if authoritative not in {"0", "1"}:
+        raise ValueError("Invalid Analytics windows authority configuration")
+    return {
+        "policy": policy, "endpoint": origin + BATCH_PATH,
+        "ownership_endpoint": origin + OWNERSHIP_PATH if authoritative == "1" else None,
+        "verify": verify, "slots": asyncio.Semaphore(MAX_IN_FLIGHT),
+    }
 
 
 def error(exc: grants.WindowHTTPError):
@@ -104,11 +112,50 @@ def token_claims(signer, token):
         raise grants.WindowHTTPError(401, "unauthorized", "Invalid credential") from None
 
 
+async def forward_ownership(state, config, principal, scope, value, raw, deadline):
+    if config["slots"].locked():
+        raise grants.WindowHTTPError(429, "rate_limited", "Window intake busy")
+    signer = state.analytics_grant_signer
+    token = grants.issue(signer, principal, scope, value)["grant"]
+    proof = signer.attest_windows_request(
+        subject=principal.account_ref, body_sha256=sha256(raw).hexdigest(),
+        grant_sha256=sha256(token.encode("ascii")).hexdigest(), rejected=[None],
+    )
+    async with config["slots"]:
+        result = await http_request("POST", config["ownership_endpoint"], headers={
+            "Authorization": "Bearer " + token, "Content-Type": "application/json",
+            grants.ATTESTATION_HEADER: proof,
+        }, body=raw, deadline_seconds=deadline - time.monotonic(), max_bytes=2048,
+            verify=config["verify"], include_safe_headers=True)
+    status = result[0] if result is not None else 503
+    if status in {401, 403, 409, 429}:
+        code, message = {
+            401: ("unauthorized", "Invalid credential"),
+            403: ("forbidden", "Access denied"),
+            409: ("ownership_lost", "Window ownership is unavailable for this writer"),
+            429: ("rate_limited", "Window intake busy"),
+        }[status]
+        raise grants.WindowHTTPError(status, code, message)
+    if status != 200:
+        raise grants.WindowHTTPError(503, "unavailable", "Window ownership outcome unknown; retry the same request")
+    return result[1]
+
+
+def ownership_answer(value, response):
+    answer = grants.CollectorWindowOwnership.model_validate_json(response)
+    if (answer.writer_id != value.writer_id or
+            (value.ownership == "claim" and not answer.current) or
+            (value.ownership == "renew" and answer.writer_generation != value.writer_generation)):
+        raise ValueError("invalid Collector ownership response")
+    return answer
+
+
 @router.post(GRANT_PATH)
 async def window_grant(request: Request):
     state = request.app.state
     try:
         async with asyncio.timeout(DEADLINE):
+            deadline = time.monotonic() + DEADLINE
             raw = await json_body(request, 2048)
             try:
                 parsed = grants.decode_json(raw)
@@ -118,9 +165,25 @@ async def window_grant(request: Request):
                 value = grants.WindowGrantRequest.model_validate_json(raw)
             except (UnicodeError, RecursionError, ValidationError, ValueError):
                 raise grants.WindowHTTPError(400, "invalid_request", "Invalid window grant request") from None
-            principal, scope = await grants.current_scope(request, state.analytics_windows_gateway["policy"])
-            return JSONResponse(grants.issue(state.analytics_grant_signer, principal, scope, value),
-                                headers={"Cache-Control": "no-store"})
+            config = state.analytics_windows_gateway
+            principal, scope = await grants.current_scope(request, config["policy"])
+            ownership = None
+            probe = None
+            if value.ownership is not None and config["ownership_endpoint"] is not None:
+                authorization = await forward_ownership(state, config, principal, scope, value, raw, deadline)
+                if value.ownership == "probe":
+                    probe = grants.CollectorOwnershipProbe.model_validate_json(authorization)
+                else:
+                    ownership = ownership_answer(value, authorization)
+                    value = value.model_copy(update={"writer_generation": ownership.writer_generation})
+            payload = grants.issue(state.analytics_grant_signer, principal, scope, value)
+            if value.ownership == "probe":
+                payload.update(probe.model_dump(mode="json") if probe else {"ownership_ready": False})
+            if ownership is not None:
+                lease = ownership.model_dump(mode="json", exclude={"writer_id", "writer_generation"})
+                payload["ownership_server_time"] = lease.pop("ownership_server_time")
+                payload["ownership"] = {**lease, "server_epoch": ownership.writer_generation}
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
     except grants.WindowHTTPError as exc:
         return error(exc)
     except (TimeoutError, ValueError):

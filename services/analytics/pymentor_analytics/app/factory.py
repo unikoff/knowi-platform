@@ -24,6 +24,69 @@ from pymentor_analytics.contracts.v2 import WireBatch
 logger = logging.getLogger(__name__)
 
 
+_WINDOW_SOURCE_LOCK = text("SELECT analytics.lock_student_activity_readiness()")
+_WINDOW_SOURCE_VERSION = text("""
+    SELECT generation FROM analytics.student_activity_readiness WHERE singleton AND source_ready
+""")
+
+
+class WindowSourceReadiness:
+    """Verify the selected source and the runtime role's retained capabilities."""
+
+    def __init__(self, previous, database, role, *, window_store=None, intake_required=False):
+        self.previous = previous
+        self.database = database
+        self.role = role
+        self.window_store = window_store
+        self.intake_required = intake_required
+
+    async def is_ready(self):
+        database = self.database
+        if (database.transaction_guard is None or database.transaction_exit_guard is None
+                or (self.intake_required and self.window_store is None)):
+            return False
+        try:
+            if await self.previous.is_ready() is not True:
+                return False
+            transaction = database.query_readiness_transaction if self.role == "query" else database.transaction
+            async with transaction() as session:
+                if (await session.execute(_WINDOW_SOURCE_LOCK)).scalar_one() is not True:
+                    return False
+                generation = (await session.execute(_WINDOW_SOURCE_VERSION)).scalar_one_or_none()
+                if type(generation) is not int or generation <= 0:
+                    return False
+                await session.execute(text("SELECT subject_ref,epoch,deleted FROM analytics.subject_fences LIMIT 0"))
+                if self.role == "query":
+                    # A table grant alone can pass a zero-row probe while RLS
+                    # hides every control row from the report role.
+                    policy_ready = (await session.execute(text("""
+                        SELECT row_security_active('analytics.student_activity_window_control')
+                          AND EXISTS (
+                            SELECT FROM pg_catalog.pg_policies
+                            WHERE schemaname='analytics' AND tablename='student_activity_window_control'
+                              AND cmd IN ('SELECT','ALL') AND permissive='PERMISSIVE'
+                              AND current_user = ANY(roles)
+                          )
+                    """))).scalar_one()
+                    if policy_ready is not True:
+                        return False
+                    await session.execute(text("""
+                        SELECT c.student_id,c.activity_date,c.slot_no,c.report_ready,c.report_revision,
+                               c.revision,c.report_change_generation,c.change_generation,c.phase,w.revision,w.stats
+                        FROM analytics.student_activity_window_control c
+                        JOIN analytics.student_activity_windows w USING (student_id,activity_date,slot_no) LIMIT 0
+                    """))
+                    await session.execute(text("""
+                        SELECT subject_ref,activity_date,course_id,lesson_id,first_confirmed_at
+                        FROM analytics.student_activity_presence LIMIT 0
+                    """))
+                if self.window_store is not None:
+                    return await self.window_store.capabilities_ready(session) is True
+            return True
+        except Exception:
+            return False
+
+
 async def configured_student_window_store(database, settings):
     from pymentor_analytics.adapters.postgres.student_windows import PostgresStudentWindows, has_student_windows_schema
 
@@ -62,13 +125,22 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
         raise ValueError("diagnostics belong to processor")
     if activity_reports is not None and role != "query":
         raise ValueError("activity reports belong to query")
+    windows_only = settings.activity_windows_only
+    authoritative_collector = (role == "collector" and settings.windows_intake_enabled
+                               and settings.windows_authoritative_enabled)
+    window_source_required = (windows_only and role != "privacy") or authoritative_collector
+    if (windows_only or authoritative_collector) and settings.privacy_authority_json is None:
+        raise ValueError("window runtime requires the verified privacy barrier")
+    legacy_intake_closed = windows_only or settings.analytics_legacy_intake_closed
     core_options = core_transfer_config(settings, role)
     catalog_options = catalog_config(settings, role)
     activity_options = activity_projection_config(settings, role)
     local_source = local_deletion_config(settings, role)
-    if activity_options is not None and activity_reports is not None:
-        raise ValueError("activity projection cannot use an injected report store")
-    telemetry = Telemetry()
+    if (activity_options is not None or windows_only) and activity_reports is not None:
+        raise ValueError("configured activity source cannot use an injected report store")
+    if (windows_only or authoritative_collector) and any(port is not None for port in (windows_store, windows_readiness)):
+        raise ValueError("window runtime cannot use injected intake ports")
+    telemetry = Telemetry(legacy_intake_closed=legacy_intake_closed)
     metrics_slot = asyncio.Lock()
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -93,6 +165,7 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
         privacy_runtime = None
         query_readiness = None
         windows_runtime = None
+        window_receipt_runtime = None
         try:
             if role == "collector" and settings.fixture_catalog_json is not None:
                 if catalog is not None:
@@ -103,17 +176,18 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
             if role == "query" and settings.privacy_authority_json is not None:
                 database.transaction_admission = asyncio.Semaphore(settings.pool_size + settings.pool_overflow)
             app.state.database = database
-            app.state.diagnostics = diagnostics
+            app.state.diagnostics = None if windows_only else diagnostics
             if role == "collector" and settings.windows_intake_enabled:
                 from pymentor_analytics.modules.collector.api.windows_router import WindowBudget
                 app.state.windows_store = windows_store
                 app.state.windows_budget = WindowBudget(min(settings.concurrency, max(1, settings.pool_size - 1), 4))
-            if role == "processor" and diagnostics is None:
+            if role == "processor" and diagnostics is None and not windows_only:
                 from pymentor_analytics.adapters.postgres.quality import PostgresDiagnostics
                 app.state.diagnostics = PostgresDiagnostics(database)
-            app.state.intake = intake if intake is not None else (
-                PostgresIntake(database, subscriptions=()) if role == "collector" and settings.real_collection
-                else PostgresIntake(database))
+            if not legacy_intake_closed:
+                app.state.intake = intake if intake is not None else (
+                    PostgresIntake(database, subscriptions=()) if role == "collector" and settings.real_collection
+                    else PostgresIntake(database))
             app.state.probe = readiness if readiness is not None else ClosedPrivacyReadiness(database)
             if settings.privacy_authority_json is not None:
                 if readiness is not None:
@@ -125,13 +199,17 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                 store = None
                 if role == "privacy":
                     from pymentor_analytics.adapters.postgres.privacy import PostgresPrivacyStore
-                    store = PostgresPrivacyStore(database)
+                    store = PostgresPrivacyStore(database, windows_only=True) if windows_only else PostgresPrivacyStore(database)
                 recovery_permit = host_boot_permitted if settings.host_boot_recovery_gate else None
-                privacy_runtime = PrivacyRuntime(AuthorityClient(config), database, store=store, recovery_permit=recovery_permit)
+                mode = {"windows_only": True} if windows_only else {}
+                privacy_runtime = PrivacyRuntime(AuthorityClient(config), database, store=store,
+                                                 recovery_permit=recovery_permit, **mode)
                 app.state.privacy_runtime = privacy_runtime
                 app.state.probe = privacy_runtime
                 if role != "privacy":
                     database.transaction_guard = privacy_runtime.check_in_transaction
+                    if windows_only or authoritative_collector:
+                        database.transaction_exit_guard = privacy_runtime.check_in_transaction
                 if role in {"collector", "query"} and fence is None:
                     from pymentor_analytics.adapters.postgres.privacy import PostgresSubjectFence
                     app.state.subject_fence = PostgresSubjectFence(database)
@@ -142,6 +220,8 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                             if await privacy_runtime.is_ready() is not True:
                                 return False
                             try:
+                                if windows_only:
+                                    return await store.capabilities_ready() is True
                                 from pymentor_analytics.adapters.postgres.activity_day_projection import has_activity_day_projection_schema
                                 from pymentor_analytics.adapters.postgres.core_transfer import has_core_schema, has_snapshot_proof_schema
                                 async with database.sessions.begin() as session:
@@ -213,37 +293,50 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                 from pymentor_analytics.adapters.postgres.core_transfer import PostgresCoreTransfer, has_core_schema, has_snapshot_proof_schema
                 if privacy_runtime is None or database.transaction_guard is None:
                     raise ValueError("Core transfer requires the verified privacy barrier")
+                core_mode = {"window_reports": True} if windows_only else {}
                 class CoreReadiness:
                     async def is_ready(self):
                         if await privacy_runtime.is_ready() is not True:
                             return False
                         try:
                             async with database.transaction() as session:
-                                if not await has_core_schema(session):
+                                if not await has_core_schema(session, **core_mode):
                                     return False
-                                if settings.core_transfer_proof_enabled and not await has_snapshot_proof_schema(session):
+                                if settings.core_transfer_proof_enabled and not await has_snapshot_proof_schema(session, **core_mode):
                                     return False
                                 table = "core_transfer_entities" if role == "collector" else "core_transfer_projection"
                                 await session.execute(text(f"SELECT subject_ref FROM analytics.{table} LIMIT 0"))
+                                if windows_only:
+                                    await session.execute(text("SELECT subject_ref FROM analytics.core_activity_facts LIMIT 0"))
+                                    if role == "query" and (await session.execute(_WINDOW_SOURCE_LOCK)).scalar_one() is not True:
+                                        return False
                                 if settings.core_transfer_proof_enabled:
                                     await session.execute(text("SELECT subject_ref FROM analytics.core_snapshot_proofs LIMIT 0"))
                             if role == "collector":
                                 if status_database is None:
                                     return False
                                 async with status_database.transaction() as session:
-                                    tables = ("activity_facts", "processing_jobs", "processing_receipts", "processing_results",
-                                              "processing_leases", "processing_replays", "admission_subject_windows",
-                                              "core_transfer_entities", "core_transfer_projection")
-                                    if settings.core_transfer_proof_enabled:
-                                        tables += ("core_snapshot_proofs",)
-                                    from pymentor_analytics.adapters.postgres.activity_projection import has_activity_projection_schema
-                                    if await has_activity_projection_schema(session):
-                                        tables += ("activity_projection_buckets",)
-                                    from pymentor_analytics.adapters.postgres.activity_day_projection import has_activity_day_projection_schema
-                                    if await has_activity_day_projection_schema(session):
-                                        tables += ("activity_projection_day_sources", "activity_projection_days")
-                                    await session.execute(text(" UNION ALL ".join(
-                                        f"SELECT subject_ref FROM analytics.{name} WHERE false" for name in tables)))
+                                    if windows_only:
+                                        can_check = (await session.execute(text("""
+                                            SELECT has_function_privilege(
+                                                to_regprocedure('analytics.student_activity_v3_subject_pending(uuid)'), 'EXECUTE')
+                                        """))).scalar_one()
+                                        if can_check is not True:
+                                            return False
+                                    else:
+                                        tables = ("activity_facts", "processing_jobs", "processing_receipts", "processing_results",
+                                                  "processing_leases", "processing_replays", "admission_subject_windows",
+                                                  "core_transfer_entities", "core_transfer_projection")
+                                        if settings.core_transfer_proof_enabled:
+                                            tables += ("core_snapshot_proofs",)
+                                        from pymentor_analytics.adapters.postgres.activity_projection import has_activity_projection_schema
+                                        if await has_activity_projection_schema(session):
+                                            tables += ("activity_projection_buckets",)
+                                        from pymentor_analytics.adapters.postgres.activity_day_projection import has_activity_day_projection_schema
+                                        if await has_activity_day_projection_schema(session):
+                                            tables += ("activity_projection_day_sources", "activity_projection_days")
+                                        await session.execute(text(" UNION ALL ".join(
+                                            f"SELECT subject_ref FROM analytics.{name} WHERE false" for name in tables)))
                                     await session.execute(text("SELECT subject_ref,epoch,deleted FROM analytics.subject_fences LIMIT 0"))
                                     await session.execute(text("SELECT seq,control_id,payload_hash,subject_ref,fence_epoch,phase FROM analytics.privacy_receipts LIMIT 0"))
                                     await session.execute(text("SELECT singleton,authority_id,applied_through FROM analytics.privacy_state LIMIT 0"))
@@ -254,7 +347,7 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                 app.state.probe = app.state.core_transfer_probe
                 if settings.core_transfer_proof_enabled and role in {"collector", "processor"}:
                     from pymentor_analytics.adapters.postgres.core_snapshot_proof import PostgresSnapshotProof
-                    app.state.core_snapshot_proof = PostgresSnapshotProof(database)
+                    app.state.core_snapshot_proof = PostgresSnapshotProof(database, **core_mode)
                 if role == "collector":
                     from pymentor_analytics.modules.analytics.core_transfer.service import TransferService
                     from pymentor_analytics.adapters.postgres.core_transfer import CheckedDeletionStatus
@@ -267,20 +360,24 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                     # local source and authority checks as the main reader pool.
                     status_database.transaction_guard = database.transaction_guard
                     status_database.transaction_exit_guard = getattr(database, "transaction_exit_guard", None)
-                    app.state.core_transfer_service = TransferService(PostgresCoreTransfer(database))
+                    app.state.core_transfer_service = TransferService(PostgresCoreTransfer(database, **core_mode))
                     app.state.core_transfer_deletion_status = CheckedDeletionStatus(
                         status_database, AuthorityClient(config),
-                        producer_by_namespace={value: key for key, value in core_options.items()})
+                        producer_by_namespace={value: key for key, value in core_options.items()}, **core_mode)
                 elif role == "processor":
                     from .core_transfer_runtime import CoreTransferRuntime
-                    core_runtime = CoreTransferRuntime(PostgresCoreTransfer(database), app.state.core_transfer_probe,
+                    core_runtime = CoreTransferRuntime(PostgresCoreTransfer(database, **core_mode), app.state.core_transfer_probe,
                         proof_store=getattr(app.state, "core_snapshot_proof", None),
                         enabled=True, operation_timeout=min(settings.db_timeout_seconds, 30))
                     app.state.core_transfer_runtime = core_runtime
                     core_runtime.start()
                 else:
                     from pymentor_analytics.modules.analytics.core_transfer.legacy_service import LegacyService
-                    app.state.legacy_service = LegacyService(PostgresCoreTransfer(database, browser_run_id=activity_options), core_options["namespace"],
+                    if windows_only:
+                        core_store = PostgresCoreTransfer(database, browser_presence=True, **core_mode)
+                    else:
+                        core_store = PostgresCoreTransfer(database, browser_run_id=activity_options)
+                    app.state.legacy_service = LegacyService(core_store, core_options["namespace"],
                         core_options["roster"], require_coverage=settings.core_transfer_proof_enabled)
             if catalog_options is not None:
                 from pymentor_analytics.adapters.postgres.catalog import PostgresCatalog, has_catalog_schema
@@ -362,7 +459,7 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                     activity_runtime = activity_runtimes[0]
                     app.state.activity_projection_runtime = activity_runtime
                     app.state.activity_projection_runtimes = activity_runtimes
-            if settings.activity_day_worker_enabled or settings.activity_day_query_enabled:
+            if not windows_only and (settings.activity_day_worker_enabled or settings.activity_day_query_enabled):
                 from pymentor_analytics.adapters.postgres.activity_day_projection import has_activity_day_projection_schema
                 class ActivityDayReadiness:
                     async def is_ready(self):
@@ -454,8 +551,12 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                     app.state.activity_day_runtime = day_runtime
                     day_runtime.start()
             if role == "query":
-                from pymentor_analytics.adapters.postgres.activity_reports import PostgresActivityReport
-                if activity_options is not None:
+                if windows_only:
+                    from pymentor_analytics.adapters.postgres.student_window_reports import PostgresStudentWindowReport
+                    from pymentor_analytics.adapters.postgres.course_visitors import PostgresCourseWindowReports
+                    app.state.activity_reports = PostgresStudentWindowReport(database, app.state.subject_fence)
+                    app.state.course_window_reports = PostgresCourseWindowReports(database)
+                elif activity_options is not None:
                     from pymentor_analytics.adapters.postgres.activity_projection_reports import PostgresProjectionActivityReport
                     app.state.activity_reports = PostgresProjectionActivityReport(
                         database, app.state.subject_fence, expected_run_id=activity_options,
@@ -463,8 +564,9 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                         course_projection_enabled=settings.activity_course_query_enabled,
                         pending_wait_seconds=min(2.0, settings.db_timeout_seconds / 2))
                 else:
+                    from pymentor_analytics.adapters.postgres.activity_reports import PostgresActivityReport
                     app.state.activity_reports = activity_reports if activity_reports is not None else PostgresActivityReport(database, app.state.subject_fence)
-            if role == "processor" and settings.processor_generic_worker_enabled:
+            if role == "processor" and settings.processor_generic_worker_enabled and not windows_only:
                 from .processor import ProcessorRuntime
                 if processor_store is None:
                     from pymentor_analytics.adapters.postgres.processor import PostgresProcessor
@@ -479,6 +581,7 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
             source_checked_by_role_probe = (
                 (role == "collector" and catalog_options is not None)
                 or (role == "query" and activity_options is not None)
+                or window_source_required
             )
             local_readiness_roles = (
                 {"collector", "processor", "query"} if settings.issuer_mode == "production" else {"collector", "query"}
@@ -496,20 +599,41 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                         except Exception:
                             return False
                 app.state.probe = LocalDeletionReadiness()
-            if role == "query" and activity_options is not None:
+            if role == "collector" and windows_store is None:
+                if authoritative_collector:
+                    from pymentor_analytics.adapters.postgres.student_windows import PostgresStudentWindows
+                    # R2 can recover from a transient database or grant error
+                    # without replacing a process started with the right config.
+                    app.state.windows_store = PostgresStudentWindows(
+                        database, cohort=map(UUID, settings.windows_cohort),
+                        observation_start=settings.windows_t0, all_eligible=settings.windows_all_eligible,
+                        authoritative=True)
+                elif not windows_only and (settings.windows_cohort or settings.windows_all_eligible):
+                    window_store = await configured_student_window_store(database, settings)
+                    app.state.windows_store = window_store
+                    if window_store is not None and intake is None and not legacy_intake_closed:
+                        # Retain v2 observation through intake off/on for the same audience.
+                        options = {"subscriptions": ()} if settings.real_collection else {}
+                        app.state.intake = PostgresIntake(database, windows_changed=window_store, **options)
+            if window_source_required:
+                app.state.probe = WindowSourceReadiness(
+                    app.state.probe, database, role,
+                    window_store=getattr(app.state, "windows_store", None),
+                    intake_required=role == "collector" and settings.windows_intake_enabled)
+            if role == "query" and (activity_options is not None or windows_only):
                 query_readiness = SingleflightReadiness(app.state.probe, settings.db_timeout_seconds)
                 app.state.probe = query_readiness
             if role == "collector" and settings.windows_intake_enabled:
                 app.state.windows_probe = windows_readiness if windows_readiness is not None else app.state.probe
-            if (role == "collector" and (settings.windows_cohort or settings.windows_all_eligible)
-                    and settings.windows_t0 is not None and windows_store is None):
-                window_store = await configured_student_window_store(database, settings)
-                app.state.windows_store = window_store
-                if window_store is not None and intake is None:
-                    # Retain v2 observation through intake off/on for the same audience.
-                    options = {"subscriptions": ()} if settings.real_collection else {}
-                    app.state.intake = PostgresIntake(database, windows_changed=window_store, **options)
-            if role == "processor" and settings.windows_reconciliation_enabled:
+            if role == "processor" and windows_only:
+                from .window_receipts_runtime import WindowReceiptMaintenanceRuntime
+                from pymentor_analytics.adapters.postgres.window_receipt_maintenance import PostgresWindowReceiptMaintenance
+                window_receipt_runtime = WindowReceiptMaintenanceRuntime(
+                    PostgresWindowReceiptMaintenance(database), app.state.probe)
+                app.state.window_receipt_runtime = window_receipt_runtime
+                window_receipt_runtime.start()
+                app.state.probe = window_receipt_runtime
+            if role == "processor" and settings.windows_reconciliation_enabled and not windows_only:
                 window_store = await configured_student_window_store(database, settings)
                 if window_store is None:
                     logger.warning("Student window reconciliation requires expanded schema and configured Privacy")
@@ -536,6 +660,8 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
             yield
         finally:
             try:
+                if window_receipt_runtime is not None:
+                    await window_receipt_runtime.stop()
                 if windows_runtime is not None:
                     await windows_runtime.stop()
                 if query_readiness is not None:
@@ -601,11 +727,13 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                     del app.state.diagnostics
                 if hasattr(app.state, "activity_reports"):
                     del app.state.activity_reports
-                for attribute in ("windows_probe", "windows_budget", "windows_store", "windows_runtime"):
+                for attribute in ("windows_probe", "windows_budget", "windows_store", "windows_runtime",
+                                  "course_window_reports", "window_receipt_runtime"):
                     if hasattr(app.state, attribute):
                         delattr(app.state, attribute)
 
     app = FastAPI(title=f"Analytics {role}", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.legacy_intake_closed = legacy_intake_closed
     class StateProxy:
         def __init__(self, attribute): self.attribute = attribute
         def __getattr__(self, name): return getattr(getattr(app.state, self.attribute), name)
@@ -627,6 +755,9 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
         if settings.windows_intake_enabled:
             from pymentor_analytics.modules.collector.api.windows_router import router as windows_router
             app.include_router(windows_router)
+            if authoritative_collector:
+                from pymentor_analytics.modules.collector.api.presence_router import router as presence_router
+                app.include_router(presence_router)
         if core_options is not None:
             from pymentor_analytics.modules.analytics.core_transfer.api.router import create_router
             app.include_router(create_router(service=StateProxy("core_transfer_service"),
@@ -704,6 +835,10 @@ def create_app(role: str, settings: Settings, readiness: ReadinessPort | None = 
                     for name in ("keys", "coverage_unknown", "mismatch_before", "mismatch_after", "repairs", "failures"):
                         output += f"analytics_windows_reconciliation_{name}_total {getattr(window_metrics, name)}\n"
                     output += f"analytics_windows_reconciliation_pending_age_seconds {window_metrics.pending_age_ms / 1000:.3f}\n"
+                receipt_worker = getattr(app.state, "window_receipt_runtime", None)
+                if receipt_worker is not None:
+                    output += f"analytics_window_receipts_expired_total {receipt_worker.removed}\n"
+                    output += f"analytics_window_receipt_maintenance_failures_total {receipt_worker.failures}\n"
                 for lane, attribute in (("bucket", "activity_projection_runtime"), ("day", "activity_day_runtime")):
                     worker = getattr(app.state, attribute, None)
                     if lane == "bucket" and worker is not None:

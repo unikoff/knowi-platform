@@ -17,7 +17,8 @@ class PrivacyRuntime:
     the dedicated privacy-role process receives a deletion store. Runtime
     transactions recheck this gate before work and before committing/materializing.
     """
-    def __init__(self, client, database, *, store=None, poll_seconds=1.0, recovery_permit=None):
+    def __init__(self, client, database, *, store=None, poll_seconds=1.0, recovery_permit=None,
+                 windows_only=False):
         if not 0.05 <= poll_seconds <= 1.0:
             raise ValueError("invalid privacy poll bound")
         self.client = client
@@ -26,6 +27,7 @@ class PrivacyRuntime:
         self.authority_id = client.config.authority_id
         self.poll_seconds = poll_seconds
         self.recovery_permit = recovery_permit
+        self.windows_only = windows_only
         self._stop = asyncio.Event()
         self._task = None
         self._session = None
@@ -69,9 +71,9 @@ class PrivacyRuntime:
                 row = await self._read_cursor_row(session)
         return self._validate_cursor_row(row)
 
-    @staticmethod
-    async def _read_cursor_row(session):
-        await session.execute(text("SELECT 1 FROM analytics.activity_facts LIMIT 1"))
+    async def _read_cursor_row(self, session):
+        if not self.windows_only:
+            await session.execute(text("SELECT 1 FROM analytics.activity_facts LIMIT 1"))
         await session.execute(text("SELECT 1 FROM analytics.subject_fences LIMIT 1"))
         return (await session.execute(text("SELECT authority_id,applied_through FROM analytics.privacy_state WHERE singleton=true"))).one_or_none()
 

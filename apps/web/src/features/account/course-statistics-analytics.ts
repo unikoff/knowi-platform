@@ -1,4 +1,5 @@
 import type { ActivityMetrics, ActivityReportV1 } from "../analytics-reporting/types";
+import { readMeasurementWindow } from "../analytics-reporting/measurement-window";
 import type { CourseTimeSnapshot, CourseTimeValues } from "./course-statistics-model";
 
 export type CourseReportRange = {courseId: string; from: string; to: string};
@@ -20,7 +21,9 @@ const values = (item: ActivityMetrics | null | undefined): CourseTimeValues => (
 export function courseSnapshot(report: ActivityReportV1, range: CourseReportRange, dates: string[]): CourseTimeSnapshot {
   const daily = new Map(report.daily.map(day => [day.date, day]));
   const zero: ActivityMetrics = {unique_visitors: 0, active_ms: 0, theory_ms: 0, practice_ms: 0};
+  const measurementWindow = readMeasurementWindow(report);
   return {courseId: range.courseId, from: range.from, to: range.to, quality: report.quality, asOf: report.as_of,
     totals: values(report.totals), days: dates.map(date => ({date, ...values(daily.get(date) ?? (report.totals === null ? null : zero))})),
+    ...(measurementWindow && { measurementWindow }),
     lessons: []};
 }

@@ -2,6 +2,7 @@ import { AnalyticsReportState, type AnalyticsReportViewState } from "./Analytics
 import type { ActivityReportV1 } from "./activityReportTypes";
 import "./activity-report.css";
 import { formatActivityCount as observedCount, formatActivityMinutes as minutes } from "./activityFormatting";
+import { MeasurementWindowNote } from "../../analytics-reporting/MeasurementWindowNote";
 
 type Props = { report: ActivityReportV1; scopeLabel: string };
 const number = (value: number) => Number.isFinite(value) && value >= 0 ? value.toLocaleString("ru-RU") : "—";
@@ -18,7 +19,8 @@ function stateFor(report: ActivityReportV1): AnalyticsReportViewState {
   const freshness = metadata(report);
   if (report.status === "stale") return {status: "unavailable", message: `Отчёт устарел, показатели временно недоступны. ${freshness}`};
   if (report.status === "unavailable") return {status: "unavailable", message: `Показатели недоступны. ${freshness}`};
-  if (report.status === "no_data") return {status: "empty", message: `Нет данных за выбранный период. ${report.quality === "complete" ? "Покрытие полное." : report.quality === "partial" ? "Покрытие неполное." : "Полнота неизвестна."} ${freshness}`};
+  if (report.status === "no_data") return {status: "empty", message: `Нет данных за выбранный период. ${report.quality === "complete" ? "Покрытие полное." : report.quality === "partial" ? "Покрытие неполное." : "Полнота неизвестна."} ${freshness}`,
+    details: <MeasurementWindowNote report={report} className="admin-note" />};
   return {status: "ready", freshness, ...(report.quality === "partial" ? {partial: "Данные за период неполные; нулевые показатели не подтверждают отсутствие активности."} : report.quality === "unknown" ? {partial: "Полнота данных неизвестна; нулевые показатели не подтверждают отсутствие активности."} : {})};
 }
 function Metric({ title, value }: {title: string; value: string}) {
@@ -31,7 +33,8 @@ export function ActivityReport({ report, scopeLabel }: Props) {
   const incomplete = report.quality !== "complete";
   const progress = report.trusted_progress;
   return <AnalyticsReportState title="Учебная активность" state={stateFor(report)}>
-    <p className="admin-note">{scopeLabel} · с {timestamp(report.from_time)} до {timestamp(report.to_time)}, не включая конечный момент</p>
+    <p className="admin-note">{scopeLabel}{report.effective_from_time === undefined && ` · с ${timestamp(report.from_time)} до ${timestamp(report.to_time)}, не включая конечный момент`}</p>
+    <MeasurementWindowNote report={report} className="admin-note" />
     {totals ? <div className="admin-overview__group-metrics activity-report__metrics">
       <Metric title="Посетители за период" value={observedCount(totals.unique_visitors, incomplete)} />
       <Metric title="Активное время" value={minutes(totals.active_ms, incomplete)} />

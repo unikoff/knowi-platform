@@ -189,6 +189,79 @@ class RenderTests(unittest.TestCase):
                         {"studentWindows.observationStart": "2026-11-27"}, {"roles.privacy.enabled": "false"}):
             self.assertNotEqual(render({**base, **flags, **invalid}).returncode, 0)
 
+    def test_r2_cutover_changes_only_the_required_workloads(self):
+        values = {**PRODUCTION, **BASE, "migration.revision": "a017", "roles.privacy.enabled": "true",
+                  "catalog.enabled": "true", "catalog.namespace": "core", "browserCollection.enabled": "true",
+                  "coreTransfer.namespacesConfigMapName": "catalog-map", "activityDay.enabled": "true",
+                  "activityCourse.enabled": "true", "activityBoundaryCredit.enabled": "true",
+                  "studentWindows.allEligible": "true", "studentWindows.observationStart": "2026-11-28T14:15:00Z",
+                  "studentWindows.intakeEnabled": "true", "studentWindows.reconciliationEnabled": "true"}
+
+        def documents(overrides):
+            result = render({**values, **overrides})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("kind: Job", result.stdout)
+            self.assertNotIn("kind: IngressRoute", result.stdout)
+            return result.stdout.split("\n---\n")
+
+        def find(docs, kind, suffix):
+            name = f"  name: analytics-analytics-{suffix}\n"
+            return next(doc for doc in docs if f"\nkind: {kind}\n" in doc and name in doc)
+
+        closure = {"studentWindows.legacyIntakeClosed": "true"}
+        ownership = {**closure, "studentWindows.authoritativeEnabled": "true"}
+        compatible = documents({})
+        drained = documents(closure)
+        frozen = {**ownership, "activityBoundaryCredit.enabled": "false"}
+        authoritative = documents(frozen)
+        switched = documents({**frozen, "studentWindows.activityWindowsOnly": "true"})
+
+        for number, docs in enumerate((compatible, drained, authoritative, switched)):
+            tls = find(docs, "ConfigMap", "internal-tls")
+            self.assertIn("ssl_verify_client on;", tls)
+            collector, tail = tls.split("  query.conf: |")
+            presence = "location = /api/analytics/windows/presence { client_max_body_size 2k;"
+            ownership_path = "location = /api/analytics/windows/ownership { client_max_body_size 2k;"
+            self.assertEqual(presence in collector, number >= 2)
+            self.assertEqual(ownership_path in collector, number >= 2)
+            self.assertNotIn("/api/analytics/windows/presence", tail)
+            self.assertNotIn("/api/analytics/windows/ownership", tail)
+            self.assertIn("location = /api/analytics/windows/batch { client_max_body_size 64k;", collector)
+            self.assertIn("events/batch { client_max_body_size 256k;", collector)
+            self.assertIn("strategy: {type: Recreate}", find(docs, "Deployment", "collector"))
+        self.assertEqual(find(compatible, "ConfigMap", "internal-tls"), find(drained, "ConfigMap", "internal-tls"))
+        self.assertIn('ANALYTICS_LEGACY_INTAKE_CLOSED, value: "1"', find(drained, "Deployment", "collector"))
+        self.assertIn('ANALYTICS_WINDOWS_AUTHORITATIVE_ENABLED, value: "1"',
+                      find(authoritative, "Deployment", "collector"))
+        for role in ("processor", "query", "privacy"):
+            self.assertEqual(find(compatible, "Deployment", role), find(drained, "Deployment", role))
+            if role != "processor":
+                self.assertEqual(find(drained, "Deployment", role), find(authoritative, "Deployment", role))
+            self.assertIn('ANALYTICS_ACTIVITY_WINDOWS_ONLY, value: "1"', find(switched, "Deployment", role))
+        self.assertIn('ANALYTICS_PROCESSOR_ACTIVITY_BOUNDARY_CREDIT_ENABLED, value: "true"',
+                      find(drained, "Deployment", "processor"))
+        recovery = find(authoritative, "Deployment", "processor")
+        self.assertIn('ANALYTICS_PROCESSOR_ACTIVITY_BOUNDARY_CREDIT_ENABLED, value: "false"', recovery)
+        self.assertIn('ANALYTICS_PROCESSOR_ACTIVITY_COURSE_WORKER_ENABLED, value: "true"', recovery)
+        self.assertEqual(find(compatible, "ConfigMap", "config"), find(switched, "ConfigMap", "config"))
+        processor = find(switched, "Deployment", "processor")
+        self.assertIn('ANALYTICS_PROCESSOR_BUCKET_WORKER_ENABLED, value: "false"', processor)
+        self.assertNotIn("ANALYTICS_PROCESSOR_ACTIVITY_PROJECTION_ENABLED", processor)
+        self.assertNotIn("ANALYTICS_PROCESSOR_ACTIVITY_DAY_WORKER_ENABLED", processor)
+        self.assertNotIn("ANALYTICS_PROCESSOR_ACTIVITY_COURSE_WORKER_ENABLED", processor)
+        self.assertIn('ANALYTICS_PROCESSOR_ACTIVITY_BOUNDARY_CREDIT_ENABLED, value: "false"', processor)
+        self.assertNotIn("ANALYTICS_QUERY_ACTIVITY_DAY_QUERY_ENABLED", find(switched, "Deployment", "query"))
+
+        for overrides in ({"migration.revision": "a016", **closure},
+                          {"migration.revision": "a018", **ownership, "migration.enabled": "true"},
+                          ownership,
+                          {"studentWindows.authoritativeEnabled": "true"},
+                          {**closure, "studentWindows.activityWindowsOnly": "true"},
+                          {**closure, "studentWindows.reconciliationEnabled": "false"},
+                          {"studentWindows.legacyIntakeClosed": "yes"}):
+            with self.subTest(overrides=overrides):
+                self.assertNotEqual(render({**values, **overrides}).returncode, 0)
+
     def test_defaults_keep_features_off(self):
         result = render()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -213,7 +286,7 @@ class RenderTests(unittest.TestCase):
 
     def test_invalid_configurations_fail_closed(self):
         cases = [
-            {**BASE, "migration.revision": "a017"},
+            {**BASE, "migration.revision": "a018"},
             {**BASE, "migration.revision": "a009"},
             {**BASE, "migration.revision": "a014", "activityProjection.runId": "bad"},
             {**BASE, "migration.revision": "a014", "trustManifest.configMapName": ""},
@@ -221,7 +294,7 @@ class RenderTests(unittest.TestCase):
             {**BASE, "migration.revision": "a014", "activityDay.enabled": "true"},
             {**BASE, "migration.revision": "a010", "activityDay.enabled": "true", "roles.privacy.enabled": "true"},
             {"migration.enabled": "true", "migration.revision": "a999"},
-            {"migration.revision": "a017"},
+            {"migration.revision": "a018"},
             {**BASE, "migration.revision": "a011", "activityDay.enabled": "true", "roles.privacy.enabled": "true", "activityCourse.enabled": "true"},
             {**BASE, "migration.revision": "a014", "activityCourse.enabled": "true"},
             {**BASE, "migration.revision": "a012", "activityDay.enabled": "true", "roles.privacy.enabled": "true", "activityCourse.enabled": "true", "activityBoundaryCredit.enabled": "true"},

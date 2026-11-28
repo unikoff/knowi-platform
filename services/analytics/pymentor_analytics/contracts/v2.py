@@ -122,7 +122,7 @@ class BatchAck(Contract):
 
 
 class ErrorResponse(Contract):
-    code: Literal["invalid_request", "unauthorized", "forbidden", "too_large", "rate_limited", "unavailable"]
+    code: Literal["invalid_request", "unauthorized", "forbidden", "legacy_ingress_closed", "too_large", "rate_limited", "unavailable"]
     message: Annotated[str, Field(max_length=256)]
     correlation_id: UUID
 

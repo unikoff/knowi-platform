@@ -96,6 +96,17 @@ def test_gateway_deadline_and_unexpected_status(monkeypatch):
         monkeypatch.setattr(gateway, "http_request", redirected)
         assert client.post(gateway.PATH, content=b'{}', headers=headers).status_code == 503
 
+        closure = b'{"code":"legacy_ingress_closed","message":"Legacy activity intake is closed","correlation_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}'
+
+        async def closed(*args, **kwargs):
+            return 410, closure, {}
+
+        monkeypatch.setattr(gateway, "http_request", closed)
+        response = client.post(gateway.PATH, content=b'{}', headers=headers)
+        assert response.status_code == 410
+        assert response.content == closure
+        assert response.headers["cache-control"] == "no-store"
+
 
 def test_saturation_fails_closed():
     async def run():

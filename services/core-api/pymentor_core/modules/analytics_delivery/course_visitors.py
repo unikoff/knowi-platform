@@ -96,6 +96,9 @@ async def _read_course_cohorts(request, principal, course_id, *, expected_revisi
                 aggregation["excluded_subjects"] = [digest for digest, active in memberships if active is None]
             body, grant = _signed_body(sign, principal, course_id, aggregation)
             result = await client.read(course_id=course_id, today=at.astimezone(MOSCOW_TZ).date(), body=body, grant=grant)
+            if (study_time and getattr(request.app.state, "analytics_activity_windows_reports_enabled", False)
+                    and "confirmed_as_of" not in result):
+                result = unavailable
         except (OSError, ValueError, TimeoutError):
             result = unavailable
         if study_time and result["status"] == "available":

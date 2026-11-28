@@ -21,6 +21,8 @@ RECORD = LOCAL / "runtime.json"
 CONNECTION = LOCAL / "postgres-connection.json"
 PROJECT = "knowi-analytics-01a1df75"
 LOCK = LOCAL / "runtime.operation.lock"
+COMPATIBLE_REVISION = "a017"
+RETIREMENT_REVISION = "a018"
 
 
 @contextmanager
@@ -141,19 +143,21 @@ def reconcile_pending(config, record, history):
     write_record(record)
 
 
-def migrate_to_head(config, record, history):
-    head, _, digest = history
-    record.update(state="migration_pending", target_revision=head, history_sha256=digest)
+def migrate_to_revision(config, record, history):
+    target, _, digest = history
+    if target == RETIREMENT_REVISION:
+        raise ValueError("legacy retirement requires the separate verified cut procedure")
+    record.update(state="migration_pending", target_revision=target, history_sha256=digest)
     write_record(record)
     env = os.environ.copy()
     env["ANALYTICS_MIGRATE_DATABASE_URL"] = record["urls"]["migrate"]
     # Even a failed or timed-out invocation can have committed: reconcile first.
     try:
-        subprocess.run([sys.executable, "-B", "-m", "pymentor_analytics.app.cli", "migrate", "--revision", head],
+        subprocess.run([sys.executable, "-B", "-m", "pymentor_analytics.app.cli", "migrate", "--revision", target],
                        cwd=ROOT, env=env, capture_output=True, timeout=90)
     except subprocess.TimeoutExpired:
         pass
-    if schema_history() != history:
+    if schema_history(target) != history:
         raise ValueError("migration history changed; reconcile manually")
     reconcile_pending(config, record, history)
 
@@ -182,26 +186,28 @@ def provision_transfer_status(config, record):
 
 def upgrade():
     config = db.config(CONNECTION)
-    history = schema_history()
     record = read_record()
+    history = schema_history(COMPATIBLE_REVISION)
     if record["state"] == "role_pending":
         raise ValueError("role provisioning outcome unresolved; reconcile manually")
     if record["state"] == "migration_pending":
         reconcile_pending(config, record, history)
         return
-    current = current_revision(verify_database(config, record), history[1])
-    if current == history[0]:
+    current = current_revision(verify_database(config, record), schema_history()[1])
+    if current in {history[0], RETIREMENT_REVISION}:
         if db.TRANSFER_STATUS_ROLE in db.roles_for_revision(current) and db.TRANSFER_STATUS_ROLE not in record["urls"]:
             raise ValueError("current schema requires the transfer status role; reconcile manually")
         return
+    if current not in history[1]:
+        raise ValueError("unsupported runtime revision")
     if db.TRANSFER_STATUS_ROLE in db.roles_for_revision(history[0]) and db.TRANSFER_STATUS_ROLE not in record["urls"]:
         provision_transfer_status(config, record)
-    migrate_to_head(config, record, history)
+    migrate_to_revision(config, record, history)
 
 
 def init():
     config = db.config(CONNECTION)
-    history = schema_history()
+    history = schema_history(COMPATIBLE_REVISION)
     if RECORD.exists():
         record = read_record()
         if record["state"] == "role_pending":
@@ -209,7 +215,7 @@ def init():
         if record["state"] == "migration_pending":
             reconcile_pending(config, record, history)
         else:
-            current_revision(verify_database(config, record), history[1])
+            current_revision(verify_database(config, record), schema_history()[1])
         return
     # A refused connection must not create a misleading partial-provision marker.
     with db.connect(config):
@@ -221,7 +227,7 @@ def init():
               "state": "migration_pending", "database": name, "nonce": nonce, "urls": urls}
     write_record(record)
     current_revision(verify_database(config, record), history[1], allow_empty=True)
-    migrate_to_head(config, record, history)
+    migrate_to_revision(config, record, history)
 
 
 if __name__ == "__main__":

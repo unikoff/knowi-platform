@@ -1,13 +1,16 @@
 """Bounded private Analytics read. The browser never sees this token or body."""
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 import re
 from urllib.parse import urlsplit
 
 from pymentor_core.adapters.analytics_http.http import request
+from pymentor_core.modules.analytics_delivery.window_report import RequestedWindowReportMetadata, WINDOW_FIELDS
+from pymentor_core.modules.identity.activity_policy import MOSCOW_TZ
 
 MAX_MEMBERSHIPS = 1000
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+_TIME_FIELDS = WINDOW_FIELDS | {"from_time", "to_time"}
 
 
 class _CourseCohortClient:
@@ -66,12 +69,23 @@ class CourseStudyTimeClient(_CourseCohortClient):
 
     async def read(self, *, course_id, today, body, grant):
         data = await self._request(body=body, grant=grant, max_bytes=10_240)
-        if (not isinstance(data, dict) or set(data) != {"course_id", "quality", "daily"}
+        base_fields = {"course_id", "quality", "daily"}
+        if (not isinstance(data, dict) or data.keys() not in (base_fields, base_fields | _TIME_FIELDS)
                 or data["course_id"] != course_id or data["quality"] != "unknown"
                 or not isinstance(data["daily"], list) or len(data["daily"]) != 30):
             raise ValueError("invalid course study time report")
 
         payload = json.loads(body)
+        window_period = {}
+        if _TIME_FIELDS <= data.keys():
+            period = RequestedWindowReportMetadata.model_validate({key: data[key] for key in _TIME_FIELDS})
+            expected_start = datetime.combine(today - timedelta(days=29), time.min, MOSCOW_TZ)
+            expected_end = datetime.fromisoformat(payload["at"])
+            if (period.from_time != expected_start or period.to_time != expected_end
+                    or period.from_time.utcoffset() != timedelta(0) or period.to_time.utcoffset() != timedelta(0)):
+                raise ValueError("invalid course study time bounds")
+            window_period = period.validated_window_metadata(expected_start, expected_end, required=True)
+            window_period.update(from_time=period.from_time, to_time=period.to_time)
         cohort_sizes = {
             "with_subscription": len(payload["active_subscriptions"]),
             "without_subscription": len(payload["inactive_subscriptions"]),
@@ -89,4 +103,4 @@ class CourseStudyTimeClient(_CourseCohortClient):
                         or type(value["active_ms"]) is not int
                         or not value["learners"] <= value["active_ms"] <= value["learners"] * 86_400_000):
                     raise ValueError("invalid course study time observation")
-        return {"status": "available", "quality": "unknown", "daily": data["daily"]}
+        return {"status": "available", "quality": "unknown", "daily": data["daily"], **window_period}

@@ -4,18 +4,18 @@ from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
 
 from pymentor_analytics.adapters.auth.http import extract_bearer
 from pymentor_analytics.adapters.http.errors import error_response
 from pymentor_analytics.contracts.auth_v1 import AuthenticationError, AuthorizationError
+from pymentor_analytics.contracts.reports_v1 import ActivityReportPeriod
 from pymentor_analytics.contracts.v2 import Identifier
 from pymentor_analytics.modules.analytics.activity.measured_calendar import read_measured_calendar
 
 router = APIRouter()
 
 
-class MeasuredCalendar(BaseModel):
+class MeasuredCalendar(ActivityReportPeriod):
     days: list[date]
     current_streak: int | None
     streak_is_lower_bound: bool
@@ -47,7 +47,9 @@ async def measured_calendar(request: Request, year: int, month: int, course_id: 
     if course_id is not None and (course_id not in grant.course_ids or course_id == "platform-tools"):
         return error_response(403, "forbidden", "Access denied")
     store, probe = getattr(state, "activity_reports", None), getattr(state, "probe", None)
-    if store is None or probe is None or not getattr(store, "day_projection_enabled", False):
+    if store is None or probe is None or not (
+        getattr(store, "supports_measured_calendar", False) or getattr(store, "day_projection_enabled", False)
+    ):
         return error_response(503, "unavailable", "Report unavailable")
     try:
         timeout = state.settings.db_timeout_seconds

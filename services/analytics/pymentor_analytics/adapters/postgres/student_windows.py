@@ -15,7 +15,11 @@ from pymentor_analytics.contracts.privacy_v1 import PrivacyUnavailable
 from pymentor_analytics.contracts.v2 import AcceptedEvent
 from pymentor_analytics.contracts.windows_v1 import (
     ConfirmedWindow, ReconcileDecision, ReconciliationInput, Transition, WindowKey, WindowSnapshot,
-    WindowStat, WindowState, apply_reconciliation, receive_snapshot, validate_window_age, window_bounds,
+    WindowStat, WindowState, apply_reconciliation, receive_snapshot, snapshot_digest, validate_window_age, window_bounds,
+)
+from pymentor_analytics.contracts.windows_r2 import (
+    ACCEPT_OWNED_AGE, OwnedTransition, OwnedWindowSnapshot, OwnershipClock, OwnershipLost,
+    OwnershipRequest, WindowOwnership, WindowOwnershipGrant, contribution_receipt, receive_owned_snapshot,
 )
 from pymentor_analytics.modules.analytics.activity.bucket import MAX_BUCKET_FACTS
 from pymentor_analytics.modules.collector.ports import IntakeForbidden, IntakeUnavailable
@@ -24,6 +28,10 @@ _LOCK = text("SELECT pg_advisory_xact_lock(:lock_key)")
 _FENCE = text("SELECT deleted FROM analytics.subject_fences WHERE subject_ref=:student_id")
 _CONTROL = "analytics.student_activity_window_control"
 _WINDOWS = "analytics.student_activity_windows"
+_CLAIMS = "analytics.student_activity_window_owner_claims"
+_RECEIPTS = "analytics.student_activity_window_write_receipts"
+_CLOCK = text("SELECT date_trunc('milliseconds', clock_timestamp())")
+_PRESENCE = text("SELECT analytics.record_student_activity_presence(:student_id,:activity_date,:slot_no,:course_id,:lesson_id)")
 _KEY = "student_id,activity_date,slot_no"
 _WHERE = "student_id=:student_id AND activity_date=:activity_date AND slot_no=:slot_no"
 _STATE_COLUMNS = (
@@ -49,7 +57,7 @@ _READ = f"""SELECT c.*,w.stats,w.revision AS business_revision
     WHERE c.student_id=:student_id AND c.activity_date=:activity_date AND c.slot_no=:slot_no"""
 
 
-async def has_student_windows_schema(session: AsyncSession) -> bool:
+async def has_student_windows_schema(session: AsyncSession, *, authoritative: bool = False) -> bool:
     checks = (await session.execute(text(f"""SELECT
         to_regclass('{_CONTROL}') IS NOT NULL,
         to_regclass('{_WINDOWS}') IS NOT NULL,
@@ -62,7 +70,33 @@ async def has_student_windows_schema(session: AsyncSession) -> bool:
     """))).one()
     if any(checks) and not all(checks):
         raise IntakeUnavailable("incomplete student window schema")
-    return all(checks)
+    if not all(checks) or not authoritative:
+        return all(checks)
+    relation_checks = (await session.execute(text(f"""SELECT
+        to_regclass('{_CLAIMS}') IS NOT NULL, to_regclass('{_RECEIPTS}') IS NOT NULL,
+        to_regprocedure('analytics.record_student_activity_presence(uuid,date,integer,text,text)') IS NOT NULL,
+        to_regprocedure('analytics.lock_student_activity_readiness()') IS NOT NULL
+    """))).one()
+    if not all(relation_checks):
+        return False
+    update_columns = ",".join(f"'{name}'" for name in (*_UPDATE_COLUMNS, "owner_active_from",
+                                                      "owner_active_through", "owner_stats", "report_ready"))
+    insert_columns = ",".join(f"'{name}'" for name in (*_KEY.split(","), *_UPDATE_COLUMNS))
+    acl_checks = (await session.execute(text(f"""SELECT
+        has_table_privilege('{_CLAIMS}', 'SELECT') AND has_table_privilege('{_CLAIMS}', 'INSERT'),
+        has_column_privilege('{_CLAIMS}', 'confirmed_through', 'UPDATE'),
+        has_table_privilege('{_RECEIPTS}', 'SELECT') AND has_table_privilege('{_RECEIPTS}', 'INSERT'),
+        has_table_privilege('{_WINDOWS}', 'SELECT') AND has_table_privilege('{_WINDOWS}', 'INSERT')
+          AND has_table_privilege('{_WINDOWS}', 'UPDATE'),
+        has_table_privilege('{_CONTROL}', 'SELECT'),
+        (SELECT bool_and(has_column_privilege('{_CONTROL}', attribute, 'UPDATE'))
+            FROM unnest(ARRAY[{update_columns}]) AS columns(attribute)),
+        (SELECT bool_and(has_column_privilege('{_CONTROL}', attribute, 'INSERT'))
+            FROM unnest(ARRAY[{insert_columns}]) AS columns(attribute)),
+        has_function_privilege('analytics.record_student_activity_presence(uuid,date,integer,text,text)', 'EXECUTE'),
+        has_function_privilege('analytics.lock_student_activity_readiness()', 'EXECUTE')
+    """))).one()
+    return all(acl_checks)
 
 
 def _key_args(key: WindowKey) -> dict[str, Any]:
@@ -95,18 +129,24 @@ def _window_state(row) -> WindowState:
 
 class PostgresStudentWindows:
     def __init__(self, database: Database, *, cohort: Iterable[UUID],
-                 observation_start: datetime | None = None, all_eligible: bool = False):
+                 observation_start: datetime | None = None, all_eligible: bool = False, authoritative: bool = False):
         self.database = database
         self._history_marker_schema = None
         self.cohort = frozenset(cohort)
         if type(all_eligible) is not bool or (all_eligible and (self.cohort or observation_start is None)):
             raise ValueError("all eligible windows require a start and an empty cohort")
         self.all_eligible = all_eligible
+        if type(authoritative) is not bool or (authoritative and observation_start is None):
+            raise ValueError("authoritative windows require a trusted observation start")
+        self.authoritative = authoritative
         if any(not isinstance(subject, UUID) for subject in self.cohort):
             raise ValueError("window cohort requires lifecycle UUIDs")
         if observation_start is not None and observation_start.utcoffset() is None:
             raise ValueError("window observation start must be aware")
         self.observation_start = observation_start
+
+    async def capabilities_ready(self, session: AsyncSession) -> bool:
+        return await has_student_windows_schema(session, authoritative=self.authoritative)
 
     def _observes(self, key: WindowKey) -> bool:
         return (self.all_eligible or key.student_id in self.cohort) and (
@@ -119,16 +159,16 @@ class PostgresStudentWindows:
             raise PrivacyUnavailable()
         return guard
 
-    async def _live(self, session, key):
+    async def _live(self, session, student_id):
         await self._guard()(session)
-        deleted = (await session.execute(_FENCE, _key_args(key))).scalar_one_or_none()
+        deleted = (await session.execute(_FENCE, {"student_id": student_id})).scalar_one_or_none()
         if deleted is True:
             raise IntakeForbidden("subject lifecycle is deleted")
 
     async def _exclusive(self, session, key):
         await session.execute(_LOCK, {"lock_key": subject_lock_key(key.student_id)})
         await session.execute(_LOCK, {"lock_key": _window_lock(key)})
-        await self._live(session, key)
+        await self._live(session, key.student_id)
 
     async def _read_row(self, session, key):
         return (await session.execute(text(_READ), _key_args(key))).one_or_none()
@@ -170,31 +210,227 @@ class PostgresStudentWindows:
         """), {**args, "stats": json.dumps([row.model_dump(mode="json") for row in confirmation.stats]),
                "revision": confirmation.revision})
 
-    async def write_window(self, key: WindowKey, snapshot: WindowSnapshot, *, received_at: datetime) -> Transition:
+    async def write_window(
+        self, key: WindowKey, snapshot: WindowSnapshot, *, received_at: datetime,
+    ) -> Transition | OwnedTransition:
         if (key.activity_date, key.slot_no) != (snapshot.activity_date, snapshot.slot_no):
             raise ValueError("snapshot coordinates differ from window key")
+        owned = isinstance(snapshot, OwnedWindowSnapshot)
+        if owned:
+            if not self.authoritative:
+                return OwnedTransition(WindowState(), "rejected", "invalid_snapshot")
+            if not self._observes(key):
+                return OwnedTransition(WindowState(), "rejected", "subject_forbidden")
+            return await self._write_owned(key, snapshot)
         if (not self._observes(key)
                 or (self.all_eligible and self.observation_start is not None and received_at < self.observation_start)):
             return Transition(WindowState(), "rejected", "subject_forbidden")
         age_error = validate_window_age(key, received_at)
         if age_error is not None:
             return Transition(WindowState(), "rejected", age_error)
+        if self.authoritative:
+            return await self._read_legacy_ack(key, snapshot)
         self._guard()
         async with self.database.transaction() as session:
             try:
                 await self._exclusive(session, key)
             except IntakeForbidden:
                 return Transition(WindowState(), "rejected", "privacy_forbidden")
-            previous = await self._read(session, key)
+            row = await self._read_row(session, key)
+            if row is not None and getattr(row, "owner_active_from", None) is not None:
+                raise IntakeUnavailable("an authoritative window requires an authoritative Collector")
+            previous = _window_state(row)
             transition = receive_snapshot(previous, snapshot)
             if transition.state != previous:
                 await self._save(session, key, previous, transition.state)
             await self._guard()(session)
         return transition
 
+    async def _authoritative_ready(self, session):
+        ready = (await session.execute(text("SELECT analytics.lock_student_activity_readiness()"))).scalar_one_or_none()
+        if ready is not True:
+            raise IntakeUnavailable("authoritative window source is not ready")
+
+    async def _last_claim(self, session, student_id):
+        return (await session.execute(text(f"""SELECT writer_id,generation,valid_from,valid_until,confirmed_through
+            FROM {_CLAIMS} WHERE student_id=:student_id ORDER BY generation DESC LIMIT 1
+        """), {"student_id": student_id})).one_or_none()
+
+    async def _claim(self, session, student_id, writer_id):
+        return (await session.execute(text(f"""SELECT writer_id,generation,valid_from,valid_until
+            FROM {_CLAIMS} WHERE student_id=:student_id AND writer_id=:writer_id
+        """), {"student_id": student_id, "writer_id": writer_id})).one_or_none()
+
+    @staticmethod
+    def _ownership(claim, latest, now):
+        return WindowOwnership(
+            writer_id=claim.writer_id, writer_generation=claim.generation,
+            valid_from=claim.valid_from, valid_until=claim.valid_until,
+            current=claim.generation == latest.generation and now < claim.valid_until,
+        )
+
+    def _require_ownership_subject(self, student_id):
+        if not self.authoritative or not (self.all_eligible or student_id in self.cohort):
+            raise IntakeForbidden("authoritative window ownership unavailable")
+
+    async def _ownership_clock(self, session, student_id):
+        await self._authoritative_ready(session)
+        await session.execute(_LOCK, {"lock_key": subject_lock_key(student_id)})
+        await self._live(session, student_id)
+        now = (await session.execute(_CLOCK)).scalar_one()
+        if now < self.observation_start:
+            raise IntakeUnavailable("window observation is not active")
+        return now
+
+    async def probe_ownership_clock(self, student_id: UUID) -> OwnershipClock:
+        self._require_ownership_subject(student_id)
+        async with self.database.transaction() as session:
+            now = await self._ownership_clock(session, student_id)
+            return OwnershipClock(ownership_server_time=now)
+
+    async def claim_ownership(self, student_id: UUID, request: OwnershipRequest) -> WindowOwnershipGrant:
+        self._require_ownership_subject(student_id)
+        if request.ownership == "probe":
+            raise ValueError("probing the clock does not claim ownership")
+        async with self.database.transaction() as session:
+            now = await self._ownership_clock(session, student_id)
+            latest = await self._last_claim(session, student_id)
+            claim = await self._claim(session, student_id, request.writer_id)
+            if request.ownership == "renew":
+                if claim is None or request.writer_generation != claim.generation:
+                    raise OwnershipLost()
+            elif claim is not None:
+                if claim.generation != latest.generation or claim.valid_until <= now:
+                    raise OwnershipLost()
+            else:
+                if request.writer_generation != 1:
+                    raise OwnershipLost()
+                if latest is None:
+                    generation = 1 + (await session.execute(text(f"""SELECT COALESCE(max(server_epoch), 0)
+                        FROM {_CONTROL} WHERE student_id=:student_id"""), {"student_id": student_id})).scalar_one()
+                    valid_from = now
+                else:
+                    generation = latest.generation + 1
+                    valid_from = max(now, latest.valid_from, latest.confirmed_through or latest.valid_from)
+                claim = (await session.execute(text(f"""INSERT INTO {_CLAIMS}
+                    (student_id,writer_id,generation,valid_from,valid_until)
+                    VALUES (:student_id,:writer_id,:generation,:valid_from,:valid_until)
+                    RETURNING writer_id,generation,valid_from,valid_until
+                """), {"student_id": student_id, "writer_id": request.writer_id, "generation": generation,
+                       "valid_from": valid_from, "valid_until": valid_from + ACCEPT_OWNED_AGE})).one()
+                latest = claim
+            await self._guard()(session)
+            owner = self._ownership(claim, latest, now)
+            return WindowOwnershipGrant(**owner.model_dump(), ownership_server_time=now)
+
+    async def _receipt(self, session, key, snapshot, *, legacy: bool):
+        return (await session.execute(text(f"""SELECT payload_hash,revision,rebase_at FROM {_RECEIPTS}
+            WHERE {_WHERE} AND server_epoch=:epoch AND seq=:seq
+              AND writer_id=:writer_id AND writer_generation=:generation AND legacy=:legacy
+        """), {**_key_args(key), "epoch": snapshot.server_epoch, "seq": snapshot.seq,
+               "writer_id": snapshot.writer_id, "generation": snapshot.writer_generation,
+               "legacy": legacy})).one_or_none()
+
+    async def _record_receipt(self, session, key, confirmation, *, legacy: bool = False):
+        await session.execute(text(f"""INSERT INTO {_RECEIPTS}
+            ({_KEY},server_epoch,seq,writer_id,writer_generation,payload_hash,revision,legacy,rebase_at)
+            VALUES (:student_id,:activity_date,:slot_no,:epoch,:seq,:writer_id,:generation,:digest,:revision,:legacy,:rebase_at)
+        """), {**_key_args(key), "epoch": confirmation.server_epoch, "seq": confirmation.seq,
+               "writer_id": confirmation.writer_id, "generation": confirmation.writer_generation,
+               "digest": confirmation.payload_hash, "revision": confirmation.revision,
+               "legacy": legacy, "rebase_at": confirmation.rebase_at})
+
+    async def _read_legacy_ack(self, key, snapshot):
+        self._guard()
+        async with self.database.transaction() as session:
+            await self._authoritative_ready(session)
+            await self._exclusive(session, key)
+            row = await self._read_row(session, key)
+            previous = _window_state(row)
+            current = previous.confirmed
+            digest = snapshot_digest(snapshot)
+            if (row is not None and row.owner_active_from is None and current is not None
+                    and (current.writer_id, current.writer_generation, current.server_epoch, current.seq, current.payload_hash)
+                    == (snapshot.writer_id, snapshot.writer_generation, snapshot.server_epoch, snapshot.seq, digest)):
+                return Transition(previous, "duplicate", "same_payload")
+            receipt = await self._receipt(session, key, snapshot, legacy=True)
+            if receipt is not None and receipt.payload_hash == digest:
+                confirmed = ConfirmedWindow(
+                    writer_id=snapshot.writer_id, writer_generation=snapshot.writer_generation,
+                    server_epoch=snapshot.server_epoch, seq=snapshot.seq, payload_hash=digest,
+                    revision=receipt.revision, stats=tuple(sorted(snapshot.stats, key=lambda item: item.context)),
+                    client_final=snapshot.client_final, rebase_at=receipt.rebase_at,
+                )
+                return Transition(WindowState(confirmed=confirmed), "duplicate", "same_payload")
+            return Transition(WindowState(), "stale", "stale_epoch")
+
+    async def _write_owned(self, key, snapshot):
+        self._guard()
+        async with self.database.transaction() as session:
+            await self._authoritative_ready(session)
+            await self._exclusive(session, key)
+            now = (await session.execute(_CLOCK)).scalar_one()
+            if now < self.observation_start:
+                raise IntakeUnavailable("window observation is not active")
+            age_error = validate_window_age(key, now, max_age=ACCEPT_OWNED_AGE)
+            if age_error is not None:
+                return OwnedTransition(WindowState(), "rejected", age_error)
+            claim = await self._claim(session, key.student_id, snapshot.writer_id)
+            if claim is None or claim.generation != snapshot.writer_generation or claim.generation != snapshot.server_epoch:
+                return OwnedTransition(WindowState(), "stale", "stale_epoch")
+            latest = await self._last_claim(session, key.student_id)
+            owner = self._ownership(claim, latest, now)
+            receipt = await self._receipt(session, key, snapshot, legacy=False)
+            if receipt is not None:
+                if receipt.payload_hash == snapshot_digest(snapshot):
+                    previous = await self._read(session, key)
+                    contribution = contribution_receipt(snapshot, revision=receipt.revision, valid_from=owner.valid_from)
+                    return OwnedTransition(previous, "duplicate", "same_payload", contribution)
+                return OwnedTransition(WindowState(), "conflict", "payload_conflict")
+            if claim.generation != latest.generation:
+                return OwnedTransition(WindowState(), "stale", "stale_epoch")
+            row = await self._read_row(session, key)
+            if row is not None and (not row.report_ready or row.report_revision != row.revision
+                                    or row.report_change_generation != row.change_generation):
+                raise IntakeUnavailable("prior window revision has not been certified")
+            previous = _window_state(row)
+            confirmed = previous.confirmed
+            if confirmed is not None and confirmed.server_epoch > owner.server_epoch:
+                raise IntakeUnavailable("window repair crossed its authoritative epoch")
+            prior_stats, prior_envelope = (), None
+            if row is not None and row.owner_active_from is not None and confirmed.server_epoch == owner.server_epoch:
+                prior_stats = tuple(WindowStat.model_validate(item) for item in row.owner_stats)
+                prior_envelope = row.owner_active_from, row.owner_active_through
+            # If the last lease expired, allow late delivery inside its already
+            # bounded interval until a new generation actually takes ownership.
+            result = receive_owned_snapshot(previous, snapshot, owner=owner.model_copy(update={"current": True}),
+                                            now=now, prior_contribution=prior_stats, prior_envelope=prior_envelope)
+            if result.status != "committed":
+                return result
+            if (row is not None and row.owner_active_from is None and confirmed is not None
+                    and confirmed.seq is not None):
+                await self._record_receipt(session, key, confirmed, legacy=True)
+            await self._save(session, key, previous, result.state)
+            await session.execute(text(f"""UPDATE {_CONTROL} SET owner_active_from=:active_from,
+                owner_active_through=:active_through,owner_stats=CAST(:stats AS jsonb),
+                report_ready=true WHERE {_WHERE}
+            """), {**_key_args(key), "active_from": snapshot.active_from, "active_through": snapshot.active_through,
+                   "stats": json.dumps([stat.model_dump(mode="json") for stat in result.contribution.stats])})
+            await self._record_receipt(session, key, result.contribution)
+            await session.execute(text(f"""UPDATE {_CLAIMS}
+                SET confirmed_through=GREATEST(confirmed_through,:active_through)
+                WHERE student_id=:student_id AND writer_id=:writer_id
+            """), {"student_id": key.student_id, "writer_id": snapshot.writer_id, "active_through": snapshot.active_through})
+            for course, lesson in sorted({(stat.course_id or "", stat.lesson_id or "") for stat in snapshot.stats}):
+                await session.execute(_PRESENCE, {**_key_args(key), "course_id": course or None, "lesson_id": lesson or None})
+            await self._guard()(session)
+            return result
+
     async def mark_v2_changed(
         self, transaction: AsyncSession, keys: Set[WindowKey], *, received_at: datetime,
     ) -> None:
+        if self.authoritative:
+            raise IntakeUnavailable("legacy window invalidation is closed")
         # PostgresIntake already holds this fact's lifecycle lock in this transaction.
         if self.all_eligible and self.observation_start is not None and received_at < self.observation_start:
             return
@@ -214,7 +450,7 @@ class PostgresStudentWindows:
             raise ValueError("changed-window page must be between 1 and 1000")
         if now is not None and now.utcoffset() is None:
             raise ValueError("changed-window cutoff must be aware")
-        if not (self.all_eligible or self.cohort):
+        if self.authoritative or not (self.all_eligible or self.cohort):
             return ()
         self._guard()
         async with self.database.transaction() as session:
@@ -242,13 +478,15 @@ class PostgresStudentWindows:
         return tuple(WindowKey(**row) for row in rows)
 
     async def read_reconciliation(self, key: WindowKey) -> ReconciliationInput:
+        if self.authoritative:
+            raise IntakeUnavailable("legacy window reconciliation is closed")
         if not self._observes(key):
             raise IntakeForbidden("subject outside window cohort")
         self._guard()
         async with self.database.transaction() as session:
             shared = (await session.execute(text("SELECT pg_try_advisory_xact_lock_shared(:lock_key)"),
                                             {"lock_key": subject_lock_key(key.student_id)})).scalar_one()
-            await self._live(session, key)
+            await self._live(session, key.student_id)
             if not shared:
                 return ReconciliationInput(key, WindowState(), (), True)
             state = await self._read(session, key)
@@ -272,6 +510,8 @@ class PostgresStudentWindows:
     ) -> WindowState | None:
         if not self._observes(key):
             raise IntakeForbidden("subject outside window cohort")
+        if self.authoritative:
+            raise IntakeUnavailable("legacy window reconciliation is closed")
         if recheck_at is not None and (recheck_at.utcoffset() is None or decision.expected_stats is not None):
             raise ValueError("a dated recheck requires incomplete coverage")
         self._guard()
@@ -279,7 +519,8 @@ class PostgresStudentWindows:
             await self._exclusive(session, key)
             row = await self._read_row(session, key)
             # Mature history can carry measured time before the live T0.
-            if row is not None and getattr(row, "history_backfill_owned", False):
+            if row is not None and (getattr(row, "history_backfill_owned", False)
+                                    or getattr(row, "owner_active_from", None) is not None):
                 return None
             previous = _window_state(row)
             state = apply_reconciliation(previous, decision, rebase_at=rebase_at)

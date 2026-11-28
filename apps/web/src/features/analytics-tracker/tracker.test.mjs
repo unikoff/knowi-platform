@@ -499,3 +499,29 @@ test('controller selects opt-in tools, valid lessons and reserved platform conte
   c.setCourse({courseId:'platform-tools',catalogVersion:null}); c.onActiveTool('catalog'); assert.deepEqual(c.tracker.context,{courseId:'platform-tools',toolId:'catalog'});
   const legacy=make(false); legacy.setCourse({courseId:'platform-tools',catalogVersion:null}); legacy.onActiveTool('catalog'); assert.equal(legacy.tracker.context,null);
 });
+
+
+test('hook separates v2 write gate from continuing window tracking', () => {
+  for (const [enabled, v2Enabled, expected] of [[true, false, false], [true, undefined, true], [false, true, false]]) {
+    const effects = [], created = [];
+    const react = {
+      useRef: value => ({ current: value }), useState: value => [value, () => {}],
+      useEffect: (effect, deps) => effects.push({ effect, deps }), useCallback: fn => fn,
+    };
+    class Controller {
+      constructor(options) { created.push(options); }
+      start() {} stop() {} onActiveTool() {} onActivePanel() {} setCourse() {}
+    }
+    const { useAnalyticsTrackerIdentity } = load('./useAnalyticsTracker.ts', {
+      react, './controller': { BrowserTrackerController: Controller }, './windows-controller': { WindowTracker: class {} },
+    });
+    useAnalyticsTrackerIdentity({ enabled, v2Enabled, windowsEnabled: true, identityKey: 'synthetic',
+      subjectRef, role: 'user', courseId: 'backend', catalogVersion: 'catalog-1', canTrackLesson: () => true });
+    const cleanup = effects[0].effect();
+    assert.equal(created.length, 1);
+    assert.equal(created[0].v2Enabled, expected);
+    assert.equal(typeof created[0].createWindows, 'function');
+    assert.ok(effects[0].deps.includes(v2Enabled));
+    cleanup();
+  }
+});

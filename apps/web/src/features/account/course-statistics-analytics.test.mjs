@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 const source = fs.readFileSync(new URL("./course-statistics-analytics.ts", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
-const module = {exports: {}}; new Function("module", "exports", code)(module, module.exports);
+const module = {exports: {}};
+new Function("require", "module", "exports", code)(name => {
+  assert.equal(name, "../analytics-reporting/measurement-window");
+  return measurementWindow;
+}, module, module.exports);
 const {canShowCourseAnalytics, canShowPersonalMeasurements, courseReportFilters, courseSnapshot} = module.exports;
 const range = {courseId: "backend", from: "2026-11-16", to: "2026-11-17"};
 const zero = {unique_visitors: 0, active_ms: 0, theory_ms: 0, practice_ms: 0};

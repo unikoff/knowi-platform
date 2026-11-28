@@ -115,7 +115,7 @@ async def course_overview(request: Request, response: Response, course_id: Cours
 
 
 @router.get('/admin/courses/{course_id}/study-time', operation_id='courseStudyTime',
-            response_model=dto.CourseStudyTime, responses=_ERRORS)
+            response_model=dto.CourseStudyTime, response_model_exclude_unset=True, responses=_ERRORS)
 async def course_study_time(
     request: Request,
     course_id: CourseId,

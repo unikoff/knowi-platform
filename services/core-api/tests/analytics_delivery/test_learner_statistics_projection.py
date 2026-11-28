@@ -1,6 +1,6 @@
 import os
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
@@ -102,11 +102,17 @@ def test_statistics_projection_and_verified_history(monkeypatch):
             daily = [] if mode == "empty" else [{"date": today, **values}]
             if mode == "invalid":
                 daily[0]["active_ms"] = 1
-            return reply(200, {"schema_version": 1, "status": "ok", "quality": "unknown",
+            result = {"schema_version": 1, "status": "ok", "quality": "unknown",
                 "as_of": end.isoformat(), "lag_seconds": None, "timezone": "Europe/Moscow",
                 "metric_version": "activity-v1", "course_id": None, "from_time": args["from_time"][0],
                 "to_time": args["to_time"][0], "totals": values,
-                "daily": daily, "trusted_progress": None})
+                "daily": daily, "trusted_progress": None}
+            if mode in {"windows", "wrong_window"}:
+                effective_end = end + timedelta(seconds=1) if mode == "wrong_window" else end
+                result.update(effective_from_time=args["from_time"][0], effective_to_time=effective_end.isoformat(),
+                              current_slot_partial=bool(end.minute % 15 or end.second or end.microsecond),
+                              confirmed_as_of=end.isoformat())
+            return reply(200, result)
         assert request.url.path.endswith("/legacy/history")
         return reply(200, {"coverage": {"subject_ref": actor.account_ref,
             "coverage_through_revision": history_revision, "source_snapshot_at": "2026-11-20T00:00:00+00:00"},
@@ -136,6 +142,7 @@ def test_statistics_projection_and_verified_history(monkeypatch):
         assert body["days"][0]["visited"] is True and body["days"][0]["active_seconds"] is None
         assert body["days"][1]["visited"] is None
         assert body["days"][-1]["active_seconds"] == 90
+        assert "effective_from_time" not in body
         assert paths == ["/api/analytics/reports/activity", "/internal/analytics/v1/legacy/history"]
         history_revision = 5
         assert client.get(path).json()["days"][0]["visited"] is None
@@ -153,6 +160,45 @@ def test_statistics_projection_and_verified_history(monkeypatch):
         revoked = False
         mode = "ok"
         assert len(client.get(path.replace("days=7", "days=30")).json()["days"]) == 30
+        app.state.analytics_activity_windows_reports_enabled = True
+        assert client.get(path).status_code == 503
+        mode = "windows"
+        window = client.get(path)
+        assert window.status_code == 200, window.text
+        body = window.json()
+        effective_start = datetime.fromisoformat(body["effective_from_time"]).astimezone(learner_analytics.MOSCOW_TZ)
+        assert effective_start.date().isoformat() == body["period"]["start"]
+        assert body["effective_to_time"] == body["confirmed_as_of"] == body["as_of"]
+        assert type(body["current_slot_partial"]) is bool
+        assert body["summary"]["active_seconds"] == 90 and body["summary"]["completed_lessons_period"] == 1
+        mode = "wrong_window"
+        assert client.get(path).status_code == 503
         projection_status = 503
         failed = client.get(path)
         assert failed.status_code == 503 and failed.headers["cache-control"] == "no-store"
+
+
+def test_measured_calendar_accepts_the_observed_month_and_rejects_wrong_window_metadata(monkeypatch):
+    report = {
+        "days": ["2026-11-19"], "current_streak": None, "streak_is_lower_bound": False,
+        "coverage": "unknown", "as_of": "2026-11-20T07:10:00Z", "course_id": "backend",
+    }
+
+    async def read(request, kind, params, *, course_id):
+        assert kind == "measured" and course_id == "backend"
+        assert params == {"year": 2026, "month": 11, "course_id": "backend"}
+        return report
+
+    monkeypatch.setattr(learner_analytics, "_read", read)
+    app = FastAPI()
+    app.include_router(learner_analytics.router, prefix="/user")
+    app.state.analytics_activity_windows_reports_enabled = True
+    with TestClient(app) as client:
+        path = "/user/activity/measured?year=2026&month=11&course_id=backend"
+        assert client.get(path).status_code == 503
+        report.update(effective_from_time="2026-10-31T21:00:00Z", effective_to_time="2026-11-20T07:10:00Z",
+                      current_slot_partial=True, confirmed_as_of="2026-11-20T07:10:00Z")
+        response = client.get(path)
+        assert response.status_code == 200 and response.json() == report
+        report["current_slot_partial"] = False
+        assert client.get(path).status_code == 503

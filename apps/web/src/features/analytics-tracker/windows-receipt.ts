@@ -1,4 +1,5 @@
 import { canonicalJson, sha256, type AckOutcome } from './windows';
+import type { WindowRequestObservation } from './windows-transport';
 
 const CAPACITY = 32;
 type PublicReceipt = {
@@ -23,11 +24,26 @@ export function createWindowReceipt(win: Window & typeof globalThis) {
   win.document.body.append(details);
   let active = true, lastOrdinal = 0, evicted = 0;
   const records: PublicReceipt[] = [];
+  const requests: Partial<Record<WindowRequestObservation['kind'], Omit<WindowRequestObservation, 'kind'> &
+    { ready?: boolean; ownership_server_time?: string }>> = {};
   const render = () => {
-    content.textContent = JSON.stringify({ schema: 'corp598-ui-log-v2', evicted, last_ordinal: lastOrdinal, records }, null, 2);
+    content.textContent = JSON.stringify({
+      schema: 'corp598-ui-log-v2', evicted, last_ordinal: lastOrdinal, records,
+      ...(Object.keys(requests).length ? { requests } : {}),
+    }, null, 2);
   };
   render();
   return {
+    observeRequest(observation: WindowRequestObservation) {
+      if (!active) return;
+      const { kind, status, observed_at } = observation;
+      requests[kind] = kind === 'ownership_probe' ? {
+        status, observed_at,
+        ...(typeof observation.ready === 'boolean' ? { ready: observation.ready } : {}),
+        ...(observation.ownership_server_time ? { ownership_server_time: observation.ownership_server_time } : {}),
+      } : { status, observed_at };
+      render();
+    },
     async show(outcome: AckOutcome, subject: string) {
       if (!active || outcome.kind !== 'accepted') return;
       const ack = outcome.ack;
@@ -61,6 +77,13 @@ export function createWindowReceipt(win: Window & typeof globalThis) {
         if (active && records.includes(record)) { record.commitment_status = 'error'; render(); }
       }
     },
-    close() { active = false; records.length = 0; content.textContent = ''; details.remove(); },
+    close() {
+      active = false;
+      records.length = 0;
+      delete requests.ownership_probe;
+      delete requests.presence;
+      content.textContent = '';
+      details.remove();
+    },
   };
 }

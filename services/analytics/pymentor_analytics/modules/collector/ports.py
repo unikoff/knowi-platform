@@ -15,6 +15,10 @@ class IntakeForbidden(Exception):
     """Subject lifecycle cannot be accepted under the transactional fence."""
 
 
+class LegacyIngressClosed(Exception):
+    """The legacy Collector has passed its terminal intake barrier."""
+
+
 class IntakeOverloaded(Exception):
     def __init__(self, retry_after: int = 1):
         self.retry_after = max(1, min(int(retry_after), 60))

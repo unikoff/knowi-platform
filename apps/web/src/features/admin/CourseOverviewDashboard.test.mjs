@@ -5,6 +5,7 @@ import test from "node:test";
 import { createElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 
 const source = readFileSync(new URL("./CourseOverviewDashboard.tsx", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
@@ -15,6 +16,7 @@ function loadDashboard(initialMetric, initialMode, studyTimeView, selectedDay, o
   const module = { exports: {} };
   let firstEmptyState = true;
   new Function("require", "exports", outputText)((id) => {
+    if (id === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
     if (id.endsWith(".css")) return {};
     if (id === "./course-study-time") return {
       useCourseStudyTime: context => {
@@ -220,6 +222,16 @@ test("ordinary course time includes migrated hours and preserves live-only days"
   assert.match(html, /18 ноября, Зафиксировано 34 мин/);
   assert.match(render(trends, {...base, studyTimeView: {status: "unavailable"}}), /17 ноября, Зафиксировано 2 ч/);
   assert.doesNotMatch(render(trends, {...base, studyTimeView: {status: "denied"}}), /<figure /);
+  const measurementWindow = {
+    effective_from_time: "2026-10-20T21:00:00Z", effective_to_time: "2026-11-19T07:08:00Z",
+    current_slot_partial: true, confirmed_as_of: "2026-11-19T07:08:00Z",
+  };
+  const windowView = {...base, studyTimeView: {...timeReport, measurementWindow}};
+  const windowHtml = render(trends, windowView);
+  assert.match(windowHtml, /17 ноября, 1 ч 8 мин.*Среднее время на ученика: 17 мин/);
+  assert.match(windowHtml, /Условное время по истории завершений 2 ч/);
+  assert.doesNotMatch(windowHtml, /3 ч 8 мин/);
+  assert.doesNotMatch(render(trends, {...windowView, mode: "without_subscription"}), /Условное время/);
 });
 
 const apiSource = readFileSync(new URL("./course-study-time.ts", import.meta.url), "utf8")
@@ -227,7 +239,11 @@ const apiSource = readFileSync(new URL("./course-study-time.ts", import.meta.url
 const apiModule = { exports: {} };
 new Function("require", "exports", ts.transpileModule(apiSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText)(id => id === "./scopedApi" ? { coursePath: id => `/admin/courses/${encodeURIComponent(id)}` } : require(id), apiModule.exports);
+}).outputText)(id => {
+  if (id === "./scopedApi") return { coursePath: id => `/admin/courses/${encodeURIComponent(id)}` };
+  if (id === "../analytics-reporting/measurement-window") return measurementWindow;
+  return require(id);
+}, apiModule.exports);
 const { fetchCourseStudyTime } = apiModule.exports;
 const jsonResponse = (payload, status = 200) => new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 const fetchTime = signal => fetchCourseStudyTime(studyTimeContext.courseId, studyTimeContext.actorRef, studyTimeContext.authRevision, signal);

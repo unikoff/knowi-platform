@@ -5,16 +5,37 @@ import {renderToStaticMarkup} from "react-dom/server";
 import fs from "node:fs";
 import {createRequire} from "node:module";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 
 const require = createRequire(import.meta.url);
 const source = fs.readFileSync(new URL("./LearnerAnalytics.tsx", import.meta.url), "utf8");
 const code = ts.transpileModule(source, {compilerOptions: {jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
 const output = {exports: {}};
-new Function("require", "module", "exports", code)(name => name.endsWith(".css") || name === "../analytics-reporting/client" ? {} : require(name), output, output.exports);
+const note = {exports: {}};
+const noteSource = fs.readFileSync(new URL("../analytics-reporting/MeasurementWindowNote.tsx", import.meta.url), "utf8");
+const noteCode = ts.transpileModule(noteSource, {compilerOptions: {jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
+new Function("require", "module", "exports", noteCode)(name => name === "./measurement-window" ? measurementWindow : require(name), note, note.exports);
+new Function("require", "module", "exports", code)(name => {
+  if (name.endsWith(".css") || name === "../analytics-reporting/client") return {};
+  if (name === "../analytics-reporting/MeasurementWindowNote") return note.exports;
+  return require(name);
+}, output, output.exports);
 const {LearnerReportSummary, LearnerDetailRows, learnerDuration, learnerPeriod} = output.exports;
 const zero = {unique_visitors: 0, active_ms: 0, theory_ms: 0, practice_ms: 0};
 const report = {schema_version: 1, status: "no_data", quality: "complete", as_of: "2026-11-17T09:00:00Z", lag_seconds: 0, timezone: "Europe/Moscow", metric_version: "activity-v1", course_id: null, from_time: "2026-11-16T21:00:00Z", to_time: "2026-11-17T21:00:00Z", totals: zero, daily: []};
 const render = value => renderToStaticMarkup(React.createElement(LearnerReportSummary, {report: value}));
+test("shows the actual Moscow quarter and explains a confirmed current-slot sum", () => {
+  const from = "2026-11-17T07:00:00Z";
+  const cutoff = "2026-11-17T07:06:42.125Z";
+  const html = render({...report, status: "ok", totals: {...zero, active_ms: 300000, theory_ms: 300000},
+    effective_from_time: from, effective_to_time: cutoff, current_slot_partial: true, confirmed_as_of: cutoff});
+  assert.match(html, /17\.11\.2026, 10:00/);
+  assert.match(html, /17\.11\.2026, 10:06:42,125/);
+  assert.match(html, /Правая граница исключена/);
+  assert.match(html, /Текущая четверть часа неполная/);
+  assert.match(html, /5 мин/);
+  assert.doesNotMatch(render(report), /четверт/);
+});
 
 test("periods use Moscow calendar boundaries including today", () => {
   const now = Date.parse("2026-11-17T20:59:59Z");

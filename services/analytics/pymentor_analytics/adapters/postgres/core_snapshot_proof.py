@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from pymentor_analytics.adapters.postgres.backpressure import PostgresBackpressure
+from pymentor_analytics.adapters.postgres.core_transfer import CORE_FACTS, LEGACY_FACTS
 from pymentor_analytics.contracts.core_snapshot_proof_v1 import DOMAIN, MAX_HISTORIC_KEYS, MAX_SOURCE_BYTES, active_line, validate_proof
 from pymentor_analytics.contracts.core_transfer_v1 import canonical, entity_key, fingerprint, validate_event
 from pymentor_analytics.contracts.locking_v1 import event_dedup_lock_key, subject_lock_key
@@ -19,8 +20,9 @@ _MAX_ATTEMPTS = 8
 
 
 class PostgresSnapshotProof:
-    def __init__(self, database):
+    def __init__(self, database, *, window_reports=False):
         self.database = database
+        self.facts_table = CORE_FACTS if window_reports else LEGACY_FACTS
         self.backpressure = PostgresBackpressure()
         self._cursor = None
 
@@ -141,11 +143,11 @@ class PostgresSnapshotProof:
                 failure = None
                 while True:
                     after = ' AND e.entity_key COLLATE "C">:after' if cursor else ""
-                    rows = (await session.execute(text("""SELECT DISTINCT ON (e.entity_key COLLATE "C") e.entity_key,e.revision,e.event_id,
+                    rows = (await session.execute(text(f"""SELECT DISTINCT ON (e.entity_key COLLATE "C") e.entity_key,e.revision,e.event_id,
                         e.canonical_hash,f.canonical_hash AS fact_hash,f.source_kind,f.accepted_event,p.revision AS projected_revision,
                         EXISTS(SELECT 1 FROM analytics.processing_receipts r WHERE r.producer_namespace=e.producer_namespace
                             AND r.event_id=e.event_id AND r.subject_ref=e.subject_ref AND r.consumer=:consumer AND r.consumer_version=1) AS applied
-                        FROM analytics.core_transfer_entities e JOIN analytics.activity_facts f USING (producer_namespace,event_id,subject_ref)
+                        FROM analytics.core_transfer_entities e JOIN {self.facts_table} f USING (producer_namespace,event_id,subject_ref)
                         LEFT JOIN analytics.core_transfer_projection p ON p.producer_namespace=e.producer_namespace
                             AND p.subject_ref=e.subject_ref AND p.entity_key=e.entity_key
                         WHERE e.producer_namespace=:ns AND e.subject_ref=:subject AND e.revision<=:cut

@@ -20,8 +20,12 @@ class LegacyService:
                 "coverage_through_revision": coverage["coverage_through_revision"],
                 "source_snapshot_at": coverage["source_snapshot_at"], "source_hwm": None, "freshness": "unknown"}
 
+    def _uses_browser_presence(self):
+        return (getattr(self.store, "browser_presence", False)
+                or getattr(self.store, "browser_run_id", None) is not None)
+
     def _browser_metadata(self, envelope, result, position):
-        if getattr(self.store, "browser_run_id", None) is not None:
+        if self._uses_browser_presence():
             envelope.update(browser_quality="unknown", browser_as_of=result[position])
         return envelope
 
@@ -112,7 +116,7 @@ class LegacyService:
         if self.require_coverage:
             kwargs["required_revisions"] = roster["revisions"]
         result = await self.store.read_admin(self.namespace, roster["subjects"], today, **kwargs)
-        visits = result[0] if self.require_coverage or getattr(self.store, "browser_run_id", None) is not None else result
+        visits = result[0] if self.require_coverage or self._uses_browser_presence() else result
         self._authorize(grant, "admin")
         if not self.require_coverage and time.time() >= roster["expires_at"]:
             raise PrivacyUnavailable()

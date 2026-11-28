@@ -60,9 +60,14 @@ export class BrowserTrackerController {
   setCourse(course: Course | null) {
     if (course && (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(course.courseId) || (course.catalogVersion !== null && !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(course.catalogVersion)) || (course.courseId === 'platform-tools' && !this.options.toolsEnabled) || (!course.catalogVersion && !this.options.toolsEnabled))) course = null;
     if (this.course?.courseId === course?.courseId && this.course?.catalogVersion === course?.catalogVersion) return;
+    if (this.course?.courseId !== course?.courseId || this.course?.catalogVersion !== course?.catalogVersion) this.lifecycle.clearCoursePresence();
     if (this.course?.courseId !== course?.courseId) this.transport.clearGrant();
     this.course = course ? { ...course } : null;
     this.applyContext();
+  }
+  onCourseOpened() {
+    if (this.running && this.course?.catalogVersion && this.course.courseId !== 'platform-tools')
+      this.lifecycle.courseOpened(this.course.courseId, this.course.catalogVersion);
   }
   onActivePanel(panel?: Panel) { this.panel = panel; this.applyContext(); }
   onActiveTool(toolId?: ToolId) { this.tool = isToolId(toolId) ? toolId : undefined; this.applyContext(); }

@@ -1,4 +1,5 @@
 import type { ActivityDetailsReport } from "../../analytics-reporting/types";
+import { MeasurementWindowNote } from "../../analytics-reporting/MeasurementWindowNote";
 import { formatActivityCount, formatActivityMinutes } from "./activityFormatting";
 
 type CourseOption = {id: string; title: string};
@@ -11,6 +12,7 @@ export function ActivityBreakdown({data, courses, offset, onPrevious, onNext}: P
   return <section className="admin-overview__group" aria-label="Детали по курсам и урокам">
     <div className="admin-overview__group-heading"><h2>Детали по курсам и урокам</h2></div>
     <p className="admin-note">Посетители в разных строках могут совпадать. Названия уроков показаны по их идентификаторам.</p>
+    <MeasurementWindowNote report={data.report} className="admin-note" />
     {data.rows.length ? <div className="activity-report__days">{data.rows.map(row => {
       const course = courses.find(item => item.id === row.course_id)?.title ?? row.course_id;
       return <article className="activity-report__detail" key={`${row.level}:${row.course_id}:${row.lesson_id ?? ""}`}>

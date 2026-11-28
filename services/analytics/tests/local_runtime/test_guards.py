@@ -164,7 +164,7 @@ def test_upgrade_rejects_unknown_or_multiple_revisions(revision):
     with patch.object(runtime.db, "config", return_value={}), patch.object(runtime, "schema_history", return_value=HISTORY), \
          patch.object(runtime, "read_record", return_value=copy.deepcopy(RECORD)), \
          patch.object(runtime, "verify_database", return_value=revision), \
-         patch.object(runtime, "migrate_to_head") as migration:
+         patch.object(runtime, "migrate_to_revision") as migration:
         with pytest.raises(ValueError):
             runtime.upgrade()
         migration.assert_not_called()
@@ -207,7 +207,7 @@ def test_start_refuses_old_schema_without_running_migrations():
          patch.object(runtime, "schema_history", return_value=HISTORY), \
          patch.object(runtime.db, "config", return_value={}), \
          patch.object(runtime, "verify_database", return_value=[("a001",)]), \
-         patch.object(runtime, "migrate_to_head") as migration, patch.object(run_local, "compose") as compose:
+         patch.object(runtime, "migrate_to_revision") as migration, patch.object(run_local, "compose") as compose:
         with pytest.raises(ValueError):
             run_local.start()
         migration.assert_not_called()
@@ -227,7 +227,7 @@ def test_upgrade_at_head_is_noop():
     with patch.object(runtime.db, "config", return_value={}), patch.object(runtime, "schema_history", return_value=HISTORY), \
          patch.object(runtime, "read_record", return_value=copy.deepcopy(RECORD)), \
          patch.object(runtime, "verify_database", return_value=[("a003",)]), \
-         patch.object(runtime, "migrate_to_head") as migration:
+         patch.object(runtime, "migrate_to_revision") as migration:
         runtime.upgrade()
         migration.assert_not_called()
 
@@ -309,3 +309,60 @@ def test_start_stops_application_if_trust_fingerprint_is_wrong():
             run_local.start()
         assert [call.args[0] for call in compose.call_args_list] == [
             ["config", "--format", "json"], ["up", "-d", "--no-build"], ["stop"]]
+
+
+def test_fresh_init_records_only_compatible_revision_even_when_contract_is_head():
+    compatible = ("a017", ("a017", "a016"), "1" * 64)
+    full = ("a018", ("a018", *compatible[1]), "2" * 64)
+    saved = []
+    def history(target=None):
+        return compatible if target == runtime.COMPATIBLE_REVISION else full
+    with patch.object(runtime.db, "config", return_value={}), patch.object(runtime.db, "connect"), \
+         patch.object(runtime, "schema_history", side_effect=history), \
+         patch.object(runtime.RECORD.__class__, "exists", return_value=False), \
+         patch.object(runtime.db, "create", return_value=(NAME, RECORD["nonce"], RECORD["urls"])) as create, \
+         patch.object(runtime, "write_record", side_effect=lambda value, **kwargs: saved.append(copy.deepcopy(value))), \
+         patch.object(runtime, "verify_database", side_effect=[[], [("a017",)]]), \
+         patch.object(runtime.subprocess, "run") as migrate:
+        runtime.init()
+
+    assert create.call_args.kwargs["revision"] == "a017"
+    assert migrate.call_args.args[0][-2:] == ["--revision", "a017"]
+    assert saved[-1]["target_revision"] == "a017" and saved[-1]["state"] == "ready"
+    assert saved[-1]["history_sha256"] == compatible[2]
+
+
+def test_contracted_runtime_is_reused_without_migration():
+    compatible = ("a017", ("a017", "a016"), "1" * 64)
+    full = ("a018", ("a018", *compatible[1]), "2" * 64)
+    record = copy.deepcopy(RECORD)
+    record["urls"]["transfer_status"] = f"postgresql://{NAME}_transfer_status:synthetic@127.0.0.1:57392/{NAME}"
+    def history(target=None):
+        return compatible if target == runtime.COMPATIBLE_REVISION else full
+    with patch.object(runtime.db, "config", return_value={}), \
+         patch.object(runtime.RECORD.__class__, "exists", return_value=True), \
+         patch.object(runtime, "schema_history", side_effect=history), \
+         patch.object(runtime, "read_record", return_value=record), \
+         patch.object(runtime, "verify_database", return_value=[("a018",)]), \
+         patch.object(runtime, "write_record") as write, patch.object(runtime.subprocess, "run") as migrate:
+        runtime.init()
+        runtime.upgrade()
+
+    migrate.assert_not_called()
+    write.assert_not_called()
+
+
+def test_contracted_status_reports_the_actual_schema_without_ddl(capsys):
+    with patch.object(sys, "argv", ["run_local.py", "status"]), \
+         patch.object(run_local.check_k3s, "local_docker_env"), patch.object(run_local, "verify_project"), \
+         patch.object(run_local, "compose", return_value=""), \
+         patch.object(runtime.RECORD.__class__, "exists", return_value=True), \
+         patch.object(runtime, "read_record", return_value=RECORD), \
+         patch.object(runtime, "verify_database", return_value=[("a018",)]), \
+         patch.object(runtime.db, "config", return_value={}), \
+         patch.object(runtime, "schema_history", return_value=("a018", ("a018", "a017"), "1" * 64)), \
+         patch.object(runtime.subprocess, "run") as migrate:
+        run_local.main()
+
+    assert "Database schema a018 (legacy retirement applied)" in capsys.readouterr().out
+    migrate.assert_not_called()

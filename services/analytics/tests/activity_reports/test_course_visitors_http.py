@@ -16,12 +16,15 @@ from pymentor_analytics.adapters.auth.verifier import GrantVerifier
 from pymentor_analytics.adapters.postgres.activity_projection_reports import PostgresProjectionActivityReport
 from pymentor_analytics.contracts.auth_v1 import AuthenticationError
 from pymentor_analytics.contracts.course_visitors import (
-    CourseStudyTimeReport, CourseVisitorCandidates, CourseVisitorDiscovery, CourseVisitorReport, MOSCOW,
+    CourseStudyTimeReport, CourseVisitorCandidates, CourseVisitorDiscovery, CourseVisitorReport,
+    CourseWindowStudyTimeReport, MOSCOW,
 )
 from pymentor_analytics.modules.analytics.api import course_visitors_router as api
+from pymentor_analytics.modules.analytics.reports.window_period import effective_window_period
 
 
-def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(monkeypatch):
+@pytest.mark.parametrize("windows", [False, True])
+def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(monkeypatch, windows):
     key = Ed25519PrivateKey.generate()
     pub = key.public_key().public_bytes(serialization.Encoding.PEM,
                                        serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -47,7 +50,10 @@ def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(mon
         async def is_ready(self):
             return True
 
+    reader = object()
+
     async def read(_db, grant, snapshot):
+        assert _db is reader
         assert grant.course_id == "backend"
         today = snapshot.at.astimezone(MOSCOW).date()
         return CourseVisitorReport(course_id=grant.course_id, daily=[
@@ -56,6 +62,7 @@ def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(mon
         ])
 
     async def discover(_db, grant, snapshot):
+        assert _db is reader
         assert snapshot.operation == "discover"
         return CourseVisitorCandidates(course_id=grant.course_id, subject_digests=["d" * 64])
 
@@ -68,7 +75,13 @@ def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(mon
     app.state.course_visitor_slots = asyncio.Semaphore(1)
     app.state.settings = SimpleNamespace(db_timeout_seconds=2)
     app.state.probe = Probe()
-    app.state.database = object()
+    app.state.database = reader
+    if windows:
+        app.state.course_window_reports = SimpleNamespace(
+            discover_visitors=lambda grant, snapshot: discover(reader, grant, snapshot),
+            read_visitors=lambda grant, snapshot: read(reader, grant, snapshot),
+        )
+        app.state.database = None
     path = "/internal/analytics/v1/course/visitors"
     assert path not in app.openapi()["paths"]
 
@@ -100,7 +113,8 @@ def test_private_grant_cannot_be_used_across_report_scopes_or_modify_payload(mon
     asyncio.run(check())
 
 
-def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire(monkeypatch):
+@pytest.mark.parametrize("windows", [False, True])
+def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire(monkeypatch, windows):
     key = Ed25519PrivateKey.generate()
     pub = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     verifier = GrantVerifier(issuer="core", public_keys={"test": pub})
@@ -128,6 +142,10 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
         rows = [{"date": today - timedelta(days=29 - i), "with_subscription": None, "without_subscription": None}
                 for i in range(30)]
         rows[-1]["with_subscription"] = {"active_ms": 12_000, "learners": 2}
+        if windows:
+            start = datetime.combine(rows[0]["date"], datetime.min.time(), MOSCOW).astimezone(timezone.utc)
+            return CourseWindowStudyTimeReport(course_id=grant.course_id, daily=rows,
+                from_time=start, to_time=snapshot.at, **effective_window_period(start, snapshot.at, now).as_dict())
         return CourseStudyTimeReport(course_id=grant.course_id, daily=rows)
 
     monkeypatch.setattr(api, "read_course_study_time", study)
@@ -144,6 +162,9 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
 
     app.state.probe = Probe()
     app.state.activity_reports = PostgresProjectionActivityReport(object(), None, expected_run_id=uuid4())
+    if windows:
+        app.state.course_window_reports = SimpleNamespace(read_study_time=lambda grant, snapshot: study(None, grant, snapshot))
+        app.state.activity_reports = object()
     assert path not in app.openapi()["paths"] and old_path not in app.openapi()["paths"]
 
     async def check():
@@ -159,6 +180,12 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
             assert valid.status_code == 200 and valid.headers["Cache-Control"] == "no-store"
             assert valid.json()["daily"][-1]["with_subscription"] == {"active_ms": 12_000, "learners": 2}
             assert valid.json()["daily"][-2]["with_subscription"] is None
+            if windows:
+                assert datetime.fromisoformat(valid.json()["to_time"]) == now
+                assert datetime.fromisoformat(valid.json()["confirmed_as_of"]) == now
+                assert "current_slot_partial" in valid.json()
+            else:
+                assert set(valid.json()) == {"course_id", "quality", "daily"}
             discovery = await post({**scope, "operation": "discover"})
             assert discovery.json() == {"course_id": "backend", "subject_digests": [digest]}
             assert (await post(aggregation, route=old_path)).status_code == 401
@@ -169,6 +196,7 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
             old_body = {key: value for key, value in aggregation.items() if key != "excluded_subjects"}
             assert (await post(old_body)).status_code == 400
             app.state.activity_reports = object()
+            app.state.course_window_reports = None
             assert (await post(aggregation)).status_code == 503
 
     asyncio.run(check())

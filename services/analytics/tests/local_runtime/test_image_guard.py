@@ -169,14 +169,18 @@ def test_unsafe_retirement_metadata_does_not_inspect_docker():
 def test_source_change_guard_and_compose_uses_verified_id(fingerprints, should_start):
     services = {role: {"mem_limit": str(128 * 1024**2)} for role in ("collector", "processor", "query", "ingress")}
     commands = []
+    full_history = ("a018", ("a018", "a017"), "1" * 64)
+    compatible_history = ("a017", ("a017",), "2" * 64)
+    def history(target=None):
+        return compatible_history if target == runtime.COMPATIBLE_REVISION else full_history
     def compose(args, env, **kwargs):
         commands.append((args, dict(env)))
         return json.dumps({"services": services}) if args[0] == "config" else ""
     with patch.object(runtime, "operation_lock", return_value=nullcontext()), \
          patch.object(runtime, "read_record", return_value=RECORD), \
-         patch.object(runtime, "schema_history", return_value=HISTORY), \
+         patch.object(runtime, "schema_history", side_effect=history), \
          patch.object(runtime.db, "config", return_value={}), \
-         patch.object(runtime, "verify_database", return_value=[("v3",)]), \
+         patch.object(runtime, "verify_database", return_value=[("a017",)]), \
          patch.object(local, "trust_manifest", return_value=None), \
          patch.object(local.check_k3s, "local_docker_env"), patch.object(local, "verify_project"), \
          patch.object(local, "runtime_files_fingerprint", side_effect=fingerprints), \
@@ -193,3 +197,46 @@ def test_source_change_guard_and_compose_uses_verified_id(fingerprints, should_s
     assert all(env["ANALYTICS_IMAGE"] == IMAGE_ID for args, env in commands)
     if should_start and fingerprints[-1] != FINGERPRINT:
         assert operations[-1] == "stop"
+
+
+def test_contracted_start_uses_windows_profile_and_keeps_authority_secret_out_of_the_override(monkeypatch):
+    authority = "synthetic-authority-with-reader-secret"
+    monkeypatch.delenv("ANALYTICS_ACTIVITY_WINDOWS_ONLY", raising=False)
+    monkeypatch.setenv("ANALYTICS_PRIVACY_AUTHORITY_JSON", authority)
+    monkeypatch.setattr(local.AuthorityConfig, "from_json", lambda value: SimpleNamespace(fixture_mode=value == authority))
+    services = {role: {"mem_limit": str(128 * 1024**2)} for role in ("collector", "processor", "query", "ingress")}
+    contract_history = ("a018", ("a018", "a017"), "1" * 64)
+    compatible_history = ("a017", ("a017",), "2" * 64)
+    def history(target=None):
+        return compatible_history if target == runtime.COMPATIBLE_REVISION else contract_history
+    with patch.object(runtime, "operation_lock", return_value=nullcontext()), \
+         patch.object(runtime, "read_record", return_value=RECORD), \
+         patch.object(runtime, "schema_history", side_effect=history), \
+         patch.object(runtime.db, "config", return_value={}), \
+         patch.object(runtime, "verify_database", return_value=[("a018",)]), \
+         patch.object(local, "trust_manifest", return_value=None), patch.object(local, "verify_project"), \
+         patch.object(local, "runtime_files_fingerprint", return_value=FINGERPRINT), \
+         patch.object(local, "resolve_verified_image", return_value=IMAGE_ID), \
+         patch.object(local, "write_trust_override", return_value=Path("override.json")) as override, \
+         patch.object(local.check_k3s, "available_memory", return_value=4 * 1024**3), \
+         patch.object(local, "compose", side_effect=[json.dumps({"services": services}), ""]) as compose:
+        local.start()
+
+    override.assert_called_once_with(None, windows_only=True)
+    assert compose.call_args.args[0] == ["up", "-d", "--no-build"]
+    assert compose.call_args.args[1]["ANALYTICS_PRIVACY_AUTHORITY_JSON"] == authority
+    document = local.trust_override_document(None, windows_only=True)
+    assert authority not in json.dumps(document)
+    for service in document["services"].values():
+        assert service["environment"]["ANALYTICS_ACTIVITY_WINDOWS_ONLY"] == "1"
+        assert service["environment"]["ANALYTICS_PRIVACY_AUTHORITY_JSON"].startswith("${ANALYTICS_PRIVACY_AUTHORITY_JSON:?")
+
+
+def test_contracted_start_rejects_the_legacy_profile_and_missing_authority(monkeypatch):
+    monkeypatch.setenv("ANALYTICS_ACTIVITY_WINDOWS_ONLY", "0")
+    with pytest.raises(ValueError, match="requires the windows runtime profile"):
+        local.window_authority("a018")
+    monkeypatch.delenv("ANALYTICS_ACTIVITY_WINDOWS_ONLY")
+    monkeypatch.delenv("ANALYTICS_PRIVACY_AUTHORITY_JSON", raising=False)
+    with pytest.raises(ValueError, match="requires a synthetic Privacy authority"):
+        local.window_authority("a018")

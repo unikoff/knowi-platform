@@ -23,6 +23,13 @@ _digest = sha256(b"analytics:privacy-control-order:v1\0").digest()
 _CONTROL_LOCK = (int.from_bytes(_digest[:4], "big", signed=True),
                  int.from_bytes(_digest[4:8], "big", signed=True))
 _AUTHORITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z", re.ASCII)
+_SHARED_PURGE_TABLES = (
+    ("results", "processing_results", "consumer,consumer_version"),
+    ("leases", "processing_leases", "consumer,consumer_version"),
+    ("replays", "processing_replays", "consumer,consumer_version,generation"),
+    ("windows", "admission_subject_windows", "subject_ref"),
+)
+_PROOF_PURGE_TABLE = ("proofs", "core_snapshot_proofs", "producer_namespace,proof_id")
 
 
 def _valid_authority(authority_id):
@@ -32,8 +39,154 @@ def _valid_authority(authority_id):
 
 class PostgresPrivacyStore:
     """Use only with a dedicated privacy-role Database; never authenticate input here."""
-    def __init__(self, database: Database):
+    def __init__(self, database: Database, *, windows_only: bool = False):
         self.database = database
+        self.windows_only = windows_only
+
+    async def capabilities_ready(self) -> bool:
+        """Prove the retained deletion capabilities under the Privacy role."""
+        async with self.database.transaction() as session:
+            await session.execute(text("SELECT pg_advisory_xact_lock_shared(:first,:second)"),
+                                  {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})
+            purge_tables = [item[1] for item in (*_SHARED_PURGE_TABLES, _PROOF_PURGE_TABLE)]
+            purge_tables.append("student_activity_window_control")
+            if not await self._legacy_privacy_retired(session):
+                purge_tables.extend(("activity_facts", "activity_projection_buckets",
+                                     "activity_projection_days", "activity_projection_day_sources",
+                                     "activity_course_buckets", "activity_course_days"))
+            for table in purge_tables:
+                permitted = (await session.execute(text("""SELECT
+                    has_table_privilege(current_user,:table,'SELECT')
+                    AND has_table_privilege(current_user,:table,'DELETE')"""),
+                    {"table": "analytics." + table})).scalar_one()
+                if permitted is not True:
+                    return False
+            return (await session.execute(text("""SELECT
+                has_table_privilege(current_user,'analytics.subject_fences','SELECT')
+                AND has_table_privilege(current_user,'analytics.subject_fences','INSERT')
+                AND has_table_privilege(current_user,'analytics.subject_fences','UPDATE')
+                AND has_table_privilege(current_user,'analytics.privacy_state','SELECT')
+                AND has_table_privilege(current_user,'analytics.privacy_state','INSERT')
+                AND has_column_privilege(current_user,'analytics.privacy_state','applied_through','UPDATE')
+                AND has_table_privilege(current_user,'analytics.privacy_receipts','SELECT')
+                AND has_table_privilege(current_user,'analytics.privacy_receipts','INSERT')
+                AND has_column_privilege(current_user,'analytics.privacy_receipts','phase','UPDATE')
+                AND has_function_privilege(current_user,
+                    'analytics.purge_window_backfill_page(uuid,integer)','EXECUTE')
+                AND has_function_privilege(current_user,
+                    'analytics.student_activity_v3_subject_pending(uuid)','EXECUTE')"""))).scalar_one() is True
+
+    @staticmethod
+    async def _legacy_privacy_retired(session):
+        retired = (await session.execute(text(
+            "SELECT analytics.student_activity_legacy_privacy_retired()"))).scalar_one()
+        if type(retired) is not bool:
+            raise PrivacyIntegrityError("database deletion phase is unavailable")
+        return retired
+
+    @staticmethod
+    async def _delete_subject_page(session, args, limit, tables):
+        removed = {}
+        for label, table, ordering in tables:
+            result = await session.execute(text(f"""DELETE FROM analytics.{table} WHERE ctid IN (
+                SELECT ctid FROM analytics.{table} WHERE subject_ref=:subject ORDER BY {ordering} LIMIT :limit)
+                RETURNING subject_ref"""), {**args, "limit": limit})
+            removed[label] = len(result.all())
+        return removed
+
+    @staticmethod
+    async def _delete_window_control_page(session, args, limit):
+        # The business row follows the control key through its FK.
+        await session.execute(text("""DELETE FROM analytics.student_activity_window_control WHERE ctid IN (
+            SELECT ctid FROM analytics.student_activity_window_control WHERE student_id=:subject
+            ORDER BY activity_date,slot_no LIMIT :limit)
+        """), {**args, "limit": limit})
+
+    @staticmethod
+    async def _purge_backfill_page(session, args, limit):
+        pending = (await session.execute(text("SELECT analytics.purge_window_backfill_page(:subject,:limit)"),
+                                        {**args, "limit": min(limit, 1000)})).scalar_one()
+        if type(pending) is not bool:
+            raise PrivacyIntegrityError("backfill deletion obligations unavailable")
+        return pending
+
+    @staticmethod
+    async def _retained_pending(session, args):
+        pending = (await session.execute(text("SELECT analytics.student_activity_v3_subject_pending(:subject)"),
+                                        args)).scalar_one()
+        if type(pending) is not bool:
+            raise PrivacyIntegrityError("retained deletion obligations unavailable")
+        return pending
+
+    async def _purge_retained(self, session, args, limit):
+        removed = await self._delete_subject_page(session, args, limit, (*_SHARED_PURGE_TABLES, _PROOF_PURGE_TABLE))
+        await self._delete_window_control_page(session, args, limit)
+        historical_remaining = await self._purge_backfill_page(session, args, limit)
+        return removed, historical_remaining or await self._retained_pending(session, args)
+
+    async def _purge_legacy(self, session, args, limit):
+        # All in-flight claims are fenced by the tombstone immediately.
+        # Lease rows themselves are removed in bounded pages below.
+        proof_schema = await has_snapshot_proof_schema(session)
+        activity_schema = await has_activity_projection_schema(session)
+        day_schema = await has_activity_day_projection_schema(session)
+        course_schema = await has_activity_course_projection_schema(session)
+        student_windows_schema = await has_student_windows_schema(session)
+        historical_purge = (await session.execute(text("""SELECT
+            to_regprocedure('analytics.purge_window_backfill_page(uuid,integer)') IS NOT NULL"""))).scalar_one()
+        tables = [
+            ("facts", "activity_facts", "producer_namespace,event_id"),
+            *_SHARED_PURGE_TABLES,
+        ]
+        if proof_schema:
+            tables.append(_PROOF_PURGE_TABLE)
+        if activity_schema:
+            tables.append(("activity_buckets", "activity_projection_buckets", "bucket_start,metric_version"))
+        if day_schema:
+            # A bucket DELETE cannot re-register a deleted subject: the fence
+            # above is committed with each bounded purge page.
+            tables.extend([
+                ("activity_days", "activity_projection_days", "local_day,metric_version"),
+                ("activity_day_sources", "activity_projection_day_sources", "local_day,metric_version"),
+            ])
+        if course_schema:
+            tables.extend([
+                ("activity_course_buckets", "activity_course_buckets", "bucket_start,metric_version,course_id"),
+                ("activity_course_days", "activity_course_days", "local_day,metric_version,course_id"),
+            ])
+        removed = await self._delete_subject_page(session, args, limit, tables)
+        if student_windows_schema:
+            await self._delete_window_control_page(session, args, limit)
+        historical_remaining = historical_purge and await self._purge_backfill_page(session, args, limit)
+        # a005 validates subject-coherent FK ownership; fact deletion cascades
+        # jobs/receipts. Explicit existence checks fail closed on any remainder.
+        core_schema = await has_core_schema(session)
+        extra_checks = (" OR EXISTS(SELECT 1 FROM analytics.core_transfer_entities WHERE subject_ref=:subject)"
+                        " OR EXISTS(SELECT 1 FROM analytics.core_transfer_projection WHERE subject_ref=:subject)"
+                        if core_schema else "")
+        if proof_schema:
+            extra_checks += " OR EXISTS(SELECT 1 FROM analytics.core_snapshot_proofs WHERE subject_ref=:subject)"
+        if activity_schema:
+            extra_checks += " OR EXISTS(SELECT 1 FROM analytics.activity_projection_buckets WHERE subject_ref=:subject)"
+        if day_schema:
+            extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.activity_projection_days WHERE subject_ref=:subject)"
+                             " OR EXISTS(SELECT 1 FROM analytics.activity_projection_day_sources WHERE subject_ref=:subject)")
+        if course_schema:
+            extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.activity_course_buckets WHERE subject_ref=:subject)"
+                             " OR EXISTS(SELECT 1 FROM analytics.activity_course_days WHERE subject_ref=:subject)")
+        if student_windows_schema:
+            extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.student_activity_window_control WHERE student_id=:subject)"
+                             " OR EXISTS(SELECT 1 FROM analytics.student_activity_windows WHERE student_id=:subject)")
+        remaining = (await session.execute(text("""SELECT
+            EXISTS(SELECT 1 FROM analytics.activity_facts WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.processing_jobs WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.processing_receipts WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.processing_results WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.processing_leases WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.processing_replays WHERE subject_ref=:subject)
+            OR EXISTS(SELECT 1 FROM analytics.admission_subject_windows WHERE subject_ref=:subject)
+        """ + extra_checks), args)).scalar_one()
+        return removed, remaining or historical_remaining
 
     async def _before_commit(self):
         """Private test seam for a crash before transaction commit."""
@@ -84,6 +237,13 @@ class PostgresPrivacyStore:
             if entry.seq <= state.applied_through:
                 if prior is None or prior.phase != "complete":
                     raise PrivacyIntegrityError("applied privacy receipt missing")
+                if self.windows_only:
+                    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": subject_lock_key(subject)})
+                    fence_applied = (await session.execute(text("""SELECT deleted AND epoch>=:epoch
+                        FROM analytics.subject_fences WHERE subject_ref=:subject"""),
+                        {**args, "epoch": prior.fence_epoch})).scalar_one_or_none()
+                    if fence_applied is not True or await self._retained_pending(session, args):
+                        raise PrivacyIntegrityError("applied privacy deletion is inconsistent")
                 return DeletionProgress(entry.seq, subject, prior.fence_epoch, state.applied_through, True)
             if entry.seq != state.applied_through + 1:
                 raise PrivacySequenceGap("privacy journal sequence is not contiguous")
@@ -108,92 +268,22 @@ class PostgresPrivacyStore:
                     raise PrivacyIntegrityError("committed subject fence missing")
                 epoch = prior.fence_epoch
 
-            # All in-flight claims are fenced by the tombstone immediately.
-            # Lease rows themselves are removed in bounded pages below.
-            removed = {}
-            proof_schema = await has_snapshot_proof_schema(session)
-            activity_schema = await has_activity_projection_schema(session)
-            day_schema = await has_activity_day_projection_schema(session)
-            course_schema = await has_activity_course_projection_schema(session)
-            student_windows_schema = await has_student_windows_schema(session)
-            historical_purge = (await session.execute(text("""SELECT
-                to_regprocedure('analytics.purge_window_backfill_page(uuid,integer)') IS NOT NULL"""))).scalar_one()
-            tables = [
-                ("facts", "activity_facts", "producer_namespace,event_id"),
-                ("results", "processing_results", "consumer,consumer_version"),
-                ("leases", "processing_leases", "consumer,consumer_version"),
-                ("replays", "processing_replays", "consumer,consumer_version,generation"),
-                ("windows", "admission_subject_windows", "subject_ref"),
-            ]
-            if proof_schema:
-                tables.append(("proofs", "core_snapshot_proofs", "producer_namespace,proof_id"))
-            if activity_schema:
-                tables.append(("activity_buckets", "activity_projection_buckets", "bucket_start,metric_version"))
-            if day_schema:
-                # A bucket DELETE cannot re-register a deleted subject: the fence
-                # above is committed with each bounded purge page.
-                tables.extend([
-                    ("activity_days", "activity_projection_days", "local_day,metric_version"),
-                    ("activity_day_sources", "activity_projection_day_sources", "local_day,metric_version"),
-                ])
-            if course_schema:
-                tables.extend([
-                    ("activity_course_buckets", "activity_course_buckets", "bucket_start,metric_version,course_id"),
-                    ("activity_course_days", "activity_course_days", "local_day,metric_version,course_id"),
-                ])
-            for label, table, ordering in tables:
-                result = await session.execute(text(f"""DELETE FROM analytics.{table} WHERE ctid IN (
-                    SELECT ctid FROM analytics.{table} WHERE subject_ref=:subject ORDER BY {ordering} LIMIT :limit)
-                    RETURNING subject_ref"""), {**args, "limit": limit})
-                removed[label] = len(result.all())
-            if student_windows_schema:
-                # student_id carries the existing subject_ref lifecycle. The
-                # business row follows the control key through its FK.
-                await session.execute(text("""DELETE FROM analytics.student_activity_window_control WHERE ctid IN (
-                    SELECT ctid FROM analytics.student_activity_window_control WHERE student_id=:subject
-                    ORDER BY activity_date,slot_no LIMIT :limit)
-                """), {**args, "limit": limit})
-            historical_remaining = False
-            if historical_purge:
-                historical_remaining = (await session.execute(text("""SELECT
-                    analytics.purge_window_backfill_page(:subject,:limit)"""),
-                    {**args, "limit": min(limit, 1000)})).scalar_one()
-            # a005 validates subject-coherent FK ownership; fact deletion cascades
-            # jobs/receipts. Explicit existence checks fail closed on any remainder.
-            core_schema = await has_core_schema(session)
-            extra_checks = (" OR EXISTS(SELECT 1 FROM analytics.core_transfer_entities WHERE subject_ref=:subject)"
-                            " OR EXISTS(SELECT 1 FROM analytics.core_transfer_projection WHERE subject_ref=:subject)"
-                            if core_schema else "")
-            if proof_schema:
-                extra_checks += " OR EXISTS(SELECT 1 FROM analytics.core_snapshot_proofs WHERE subject_ref=:subject)"
-            if activity_schema:
-                extra_checks += " OR EXISTS(SELECT 1 FROM analytics.activity_projection_buckets WHERE subject_ref=:subject)"
-            if day_schema:
-                extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.activity_projection_days WHERE subject_ref=:subject)"
-                                 " OR EXISTS(SELECT 1 FROM analytics.activity_projection_day_sources WHERE subject_ref=:subject)")
-            if course_schema:
-                extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.activity_course_buckets WHERE subject_ref=:subject)"
-                                 " OR EXISTS(SELECT 1 FROM analytics.activity_course_days WHERE subject_ref=:subject)")
-            if student_windows_schema:
-                extra_checks += (" OR EXISTS(SELECT 1 FROM analytics.student_activity_window_control WHERE student_id=:subject)"
-                                 " OR EXISTS(SELECT 1 FROM analytics.student_activity_windows WHERE student_id=:subject)")
-            remaining = (await session.execute(text("""SELECT
-                EXISTS(SELECT 1 FROM analytics.activity_facts WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.processing_jobs WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.processing_receipts WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.processing_results WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.processing_leases WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.processing_replays WHERE subject_ref=:subject)
-                OR EXISTS(SELECT 1 FROM analytics.admission_subject_windows WHERE subject_ref=:subject)
-            """ + extra_checks), args)).scalar_one()
-            remaining = remaining or historical_remaining
+            # The contract migration takes _CONTROL_LOCK before changing both
+            # the schema and phase marker. Privacy erases both stores until
+            # they retire in that same transaction.
+            if self.windows_only and await self._legacy_privacy_retired(session):
+                removed, remaining = await self._purge_retained(session, args, limit)
+            else:
+                removed, remaining = await self._purge_legacy(session, args, limit)
+                if self.windows_only and not remaining:
+                    remaining = await self._retained_pending(session, args)
             applied = state.applied_through
             if not remaining:
                 await session.execute(text("UPDATE analytics.privacy_receipts SET phase='complete' WHERE seq=:seq"), args)
                 await session.execute(text("UPDATE analytics.privacy_state SET applied_through=:seq WHERE singleton=true"), args)
                 applied = entry.seq
             result = DeletionProgress(entry.seq, subject, epoch, applied, not remaining,
-                                      removed["facts"], removed["results"], removed["leases"],
+                                      removed.get("facts", 0), removed["results"], removed["leases"],
                                       removed["replays"], removed["windows"])
             await self._before_commit()
         await self._after_commit()

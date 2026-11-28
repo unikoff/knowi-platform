@@ -1,6 +1,7 @@
 import { apiRequest } from "../../shared/api/client";
+import type { MeasurementWindow } from "../analytics-reporting/measurement-window";
 
-export interface LearnerStatisticsReport {
+export interface LearnerStatisticsReport extends Partial<MeasurementWindow> {
   schema_version: 1;
   source: "analytics";
   as_of: string;

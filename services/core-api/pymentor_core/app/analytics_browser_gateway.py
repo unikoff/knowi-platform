@@ -15,7 +15,7 @@ MAX_REPLY = 256 * 1024
 DEADLINE = 10.0
 MAX_IN_FLIGHT = 16
 _BEARER = re.compile(r"Bearer [A-Za-z0-9._~-]{1,8192}\Z", re.ASCII)
-_STATUSES = {200, 400, 401, 403, 413, 429, 503}
+_STATUSES = {200, 400, 401, 403, 410, 413, 429, 503}
 router = APIRouter()
 
 

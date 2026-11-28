@@ -1,0 +1,49 @@
+"""The opt-in a017 guard must preserve a016 and fail closed at schema transition."""
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from pymentor_analytics.app import backfill_windows_cli as cli
+
+
+class Result:
+    def __init__(self, value):
+        self.value = value
+
+    def scalar_one(self):
+        return self.value
+
+
+def test_schema_profile_is_explicit_and_a016_is_unchanged():
+    args = ['--target', 'release', '--database', 'analytics_staging', '--run-id',
+            '15555555-5555-4555-8555-555555555555', '--t0', '2026-03-01T10:00:00Z', '--mode', 'apply']
+    assert cli.parser().parse_args(args).schema_revision == 'a016'
+    assert cli.parser().parse_args(args + ['--schema-revision', 'a017']).schema_revision == 'a017'
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(args + ['--schema-revision', 'a018'])
+
+
+@pytest.mark.parametrize('head', ['a016', 'a018', None])
+def test_successor_rejects_wrong_database_head(head):
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[Result(True), Result(head)]))
+    with pytest.raises(cli.BackfillError, match='revision mismatch'):
+        asyncio.run(cli.guard_successor_schema(session))
+    assert session.execute.await_count == 2
+
+
+def test_successor_fails_without_waiting_for_ddl_lock():
+    session = SimpleNamespace(execute=AsyncMock(return_value=Result(False)))
+    with pytest.raises(cli.BackfillError, match='transition in progress'):
+        asyncio.run(cli.guard_successor_schema(session))
+    assert session.execute.await_count == 1
+
+
+def test_successor_acquires_shared_barrier_before_actual_head():
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[Result(True), Result('a017')]))
+    asyncio.run(cli.guard_successor_schema(session))
+    calls = session.execute.await_args_list
+    assert 'pg_try_advisory_xact_lock_shared' in str(calls[0].args[0])
+    assert calls[0].args[1] == {'first': cli._CONTROL_LOCK[0], 'second': cli._CONTROL_LOCK[1]}
+    assert 'analytics.backfill_schema_revision()' in str(calls[1].args[0])

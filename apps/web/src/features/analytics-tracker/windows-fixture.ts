@@ -24,6 +24,7 @@ function select(context: FixtureContext) {
     controller.onActiveTool('catalog');
   } else {
     controller.setCourse({ courseId: 'backend', catalogVersion: 'backend-v1' });
+    if (params.get('presence') === '1') controller.onCourseOpened();
     const section = context === 'practice' ? 'practice' : 'theory';
     controller.onActivePanel({
       id: section, kind: section, target: { trackId: 'backend', lessonId: context === 'denied' ? 'denied' : '71' },
@@ -39,9 +40,11 @@ document.querySelector('#start')!.addEventListener('click', () => {
     subjectRef,
     role: 'user',
     toolsEnabled: initialContext === 'catalog',
+    v2Enabled: params.get('v2') !== '0',
     canTrackLesson: ({ lessonId }) => lessonId === '71',
     createWindows: source => {
-      tracker = new WindowTracker({ source, subjectRef, observe: event => events.push(event) });
+      tracker = new WindowTracker({ source, subjectRef, ownershipEnabled: params.get('ownership') === '1',
+        presenceEnabled: params.get('presence') === '1', observe: event => events.push(event) });
       return tracker;
     },
   });
@@ -66,9 +69,35 @@ async function seed(snapshot: Snapshot, due: number, confirmed?: Ack) {
   } finally { outbox.close(); }
 }
 
+async function seedLegacy(snapshot: Snapshot, dirty: boolean, pending: boolean, leaseUntil?: number) {
+  const outbox = new WindowOutbox(() => indexedDB);
+  try {
+    await outbox.transact(() => {
+      const key = { activity_date: snapshot.activity_date, slot_no: snapshot.slot_no };
+      const writer = { writer_id: snapshot.writer_id, writer_generation: snapshot.writer_generation };
+      const state = emptyPartition(subjectRef, writer);
+      const body = JSON.stringify({ protocol_version: 1, windows: [snapshot] });
+      state.windows[windowId(key)] = {
+        key, stats: snapshot.stats, versions: snapshot.catalog_versions, seq: snapshot.seq,
+        nextDue: 0, dirty,
+        ...(pending ? { pending: { snapshot, body, attempts: 1, nextAt: 0 } } : {}),
+      };
+      if (leaseUntil) state.lease = { token: 'synthetic-old-tab', startedAt: leaseUntil - 15_000, until: leaseUntil };
+      return { state, result: null };
+    });
+  } finally { outbox.close(); }
+}
+
+async function inspectLegacy() {
+  const outbox = new WindowOutbox(() => indexedDB);
+  try { return await outbox.transact(state => ({ result: state })); }
+  finally { outbox.close(); }
+}
+
 Object.assign(window, {
   windowFixture: {
     inspect: () => tracker?.inspect(),
+    seedLegacy, inspectLegacy,
     events: () => events,
     select,
     seed,

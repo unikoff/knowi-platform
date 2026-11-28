@@ -13,6 +13,10 @@ metadata:
   name: {{ $.Release.Name }}-analytics-{{ $role }}
 spec:
   replicas: {{ $cfg.replicas }}
+{{- if and (eq $role "collector") (eq $.Values.migration.revision "a017") $.Values.studentWindows.intakeEnabled }}
+  # One Collector owns the active in-memory admission budget.
+  strategy: {type: Recreate}
+{{- end }}
   selector:
     matchLabels: {app.kubernetes.io/name: analytics, app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $role }}}
   template:
@@ -31,6 +35,16 @@ spec:
           envFrom:
             - configMapRef: {name: {{ $.Release.Name }}-analytics-config}
           env:
+{{- if and (eq $role "collector") (eq $.Values.migration.revision "a017") }}
+            - {name: ANALYTICS_LEGACY_INTAKE_CLOSED, value: {{ ternary "1" "0" $.Values.studentWindows.legacyIntakeClosed | quote }}}
+            - {name: ANALYTICS_WINDOWS_AUTHORITATIVE_ENABLED, value: {{ ternary "1" "0" $.Values.studentWindows.authoritativeEnabled | quote }}}
+{{- end }}
+{{- if eq $.Values.migration.revision "a017" }}
+            - {name: ANALYTICS_ACTIVITY_WINDOWS_ONLY, value: {{ ternary "1" "0" $.Values.studentWindows.activityWindowsOnly | quote }}}
+{{- end }}
+{{- if and (eq $role "processor") $.Values.studentWindows.activityWindowsOnly }}
+            - {name: ANALYTICS_PROCESSOR_BUCKET_WORKER_ENABLED, value: "false"}
+{{- end }}
 {{- if $.Values.analyticsDatabaseTLS.enabled }}
             - {name: PGSSLMODE, value: "verify-full"}
             - {name: PGSSLROOTCERT, value: "/var/run/analytics-db-ca/ca.crt"}
@@ -67,27 +81,29 @@ spec:
             - {name: ANALYTICS_COLLECTOR_CATALOG_ENABLED, value: "true"}
             - {name: ANALYTICS_COLLECTOR_CATALOG_NAMESPACE, value: {{ $.Values.catalog.namespace | quote }}}
 {{- end }}
-{{- if and $.Values.activityProjection.enabled (has $role (list "processor" "query")) }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityProjection.enabled (has $role (list "processor" "query")) }}
             - {name: ANALYTICS_{{ upper $role }}_ACTIVITY_PROJECTION_ENABLED, value: "true"}
             - {name: ANALYTICS_ACTIVITY_PROJECTION_RUN_ID, value: {{ $.Values.activityProjection.runId | quote }}}
 {{- end }}
-{{- if and $.Values.activityProjection.enabled (eq $role "processor") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityProjection.enabled (eq $role "processor") }}
             - {name: ANALYTICS_PROCESSOR_ACTIVITY_POLL_SECONDS, value: {{ divf $.Values.activityProjection.processorPollMs 1000 | quote }}}
 {{- end }}
-{{- if and $.Values.activityDay.enabled (eq $role "processor") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityDay.enabled (eq $role "processor") }}
             - {name: ANALYTICS_PROCESSOR_ACTIVITY_DAY_WORKER_ENABLED, value: "true"}
 {{- end }}
-{{- if and $.Values.activityDay.enabled (eq $role "query") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityDay.enabled (eq $role "query") }}
             - {name: ANALYTICS_QUERY_ACTIVITY_DAY_QUERY_ENABLED, value: "true"}
 {{- end }}
-{{- if and $.Values.activityCourse.enabled (eq $role "processor") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityCourse.enabled (eq $role "processor") }}
             - {name: ANALYTICS_PROCESSOR_ACTIVITY_COURSE_WORKER_ENABLED, value: "true"}
 {{- end }}
-{{- if and $.Values.activityCourse.enabled (eq $role "query") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityCourse.enabled (eq $role "query") }}
             - {name: ANALYTICS_QUERY_ACTIVITY_COURSE_QUERY_ENABLED, value: "true"}
 {{- end }}
-{{- if and $.Values.activityBoundaryCredit.enabled (eq $role "processor") }}
+{{- if and (not $.Values.studentWindows.activityWindowsOnly) $.Values.activityBoundaryCredit.enabled (eq $role "processor") }}
             - {name: ANALYTICS_PROCESSOR_ACTIVITY_BOUNDARY_CREDIT_ENABLED, value: "true"}
+{{- else if and (eq $role "processor") (eq $.Values.migration.revision "a017") }}
+            - {name: ANALYTICS_PROCESSOR_ACTIVITY_BOUNDARY_CREDIT_ENABLED, value: "false"}
 {{- end }}
 {{- if $.Values.trustManifest.configMapName }}
             - name: ANALYTICS_TRUST_MANIFEST_JSON

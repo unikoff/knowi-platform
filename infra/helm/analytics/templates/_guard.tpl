@@ -78,9 +78,9 @@
 {{- fail "Use a distinct database Secret for each Analytics role" -}}
 {{- end -}}
 {{- $feature := or .Values.coreTransfer.enabled .Values.catalog.enabled .Values.activityProjection.enabled -}}
-{{- $knownRevisions := list "a001" "a002" "a003" "a004" "a005" "a006" "a007" "a008" "a009" "a010" "a011" "a012" "a013" "a014" "a015" "a016" -}}
+{{- $knownRevisions := list "a001" "a002" "a003" "a004" "a005" "a006" "a007" "a008" "a009" "a010" "a011" "a012" "a013" "a014" "a015" "a016" "a017" -}}
 {{- if not (has .Values.migration.revision $knownRevisions) -}}
-{{- fail "Analytics requires a known schema revision (a001 through a016)" -}}
+{{- fail "Analytics requires a known compatible schema revision (a001 through a017)" -}}
 {{- end -}}
 {{- if and .Values.coreTransfer.proofEnabled (not .Values.coreTransfer.enabled) -}}
 {{- fail "Transfer proof requires transfer" -}}
@@ -94,6 +94,24 @@
 {{- $rev := atoi (trimPrefix "a" .Values.migration.revision) -}}
 {{- if not (and (kindIs "bool" .Values.studentWindows.intakeEnabled) (kindIs "bool" .Values.studentWindows.reconciliationEnabled) (kindIs "bool" .Values.studentWindows.allEligible)) -}}
 {{- fail "Student windows feature flags must be boolean" -}}
+{{- end -}}
+{{- $windows := .Values.studentWindows -}}
+{{- if not (and (kindIs "bool" $windows.legacyIntakeClosed) (kindIs "bool" $windows.authoritativeEnabled) (kindIs "bool" $windows.activityWindowsOnly)) -}}
+{{- fail "R2 student windows feature flags must be boolean" -}}
+{{- end -}}
+{{- if or $windows.legacyIntakeClosed $windows.authoritativeEnabled $windows.activityWindowsOnly -}}
+{{- if or (lt $rev 17) (not $windows.intakeEnabled) (not $windows.allEligible) (not $windows.reconciliationEnabled) -}}
+{{- fail "R2 cutover requires a017 and open intake and reconciliation for all eligible students" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $windows.authoritativeEnabled (not $windows.legacyIntakeClosed) -}}
+{{- fail "Authoritative R2 writes require closed legacy intake" -}}
+{{- end -}}
+{{- if and $windows.authoritativeEnabled .Values.activityBoundaryCredit.enabled -}}
+{{- fail "Authoritative windows require frozen legacy boundary credit" -}}
+{{- end -}}
+{{- if and $windows.activityWindowsOnly (not $windows.authoritativeEnabled) -}}
+{{- fail "Window-only reports require authoritative R2 writes" -}}
 {{- end -}}
 {{- if and .Values.studentWindows.allEligible .Values.studentWindows.cohort -}}
 {{- fail "Student windows require exactly one audience" -}}
@@ -127,8 +145,8 @@
 {{- if and .Values.catalog.enabled (or (lt $rev 8) (not .Values.catalog.namespace) (not .Values.coreTransfer.namespacesConfigMapName) .Values.fixtureCatalog.configMapName) -}}
 {{- fail "Catalog requires a008, namespace map and exclusive catalog storage" -}}
 {{- end -}}
-{{- if and .Values.activityProjection.enabled (or (not (has .Values.migration.revision (list "a010" "a011" "a012" "a013" "a014" "a015" "a016"))) (not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" .Values.activityProjection.runId))) -}}
-{{- fail "Projection requires a010 through a016 and one canonical dataset UUID" -}}
+{{- if and .Values.activityProjection.enabled (or (not (has .Values.migration.revision (list "a010" "a011" "a012" "a013" "a014" "a015" "a016" "a017"))) (not (regexMatch "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" .Values.activityProjection.runId))) -}}
+{{- fail "Projection requires a010 through a017 and one canonical dataset UUID" -}}
 {{- end -}}
 {{- $pollMs := toString .Values.activityProjection.processorPollMs -}}
 {{- if or (not (regexMatch "^[0-9]{2,3}$" $pollMs)) (lt (atoi $pollMs) 50) (gt (atoi $pollMs) 500) -}}
@@ -137,20 +155,20 @@
 {{- if not (kindIs "bool" .Values.activityDay.enabled) -}}
 {{- fail "activityDay.enabled must be boolean" -}}
 {{- end -}}
-{{- if and .Values.activityDay.enabled (or (not (has .Values.migration.revision (list "a011" "a012" "a013" "a014" "a015" "a016"))) (not .Values.activityProjection.enabled) (not .Values.roles.privacy.enabled) (not .Values.privacyAuthority.secretName)) -}}
-{{- fail "Day projection requires a011 through a016, activity projection and Privacy" -}}
+{{- if and .Values.activityDay.enabled (or (not (has .Values.migration.revision (list "a011" "a012" "a013" "a014" "a015" "a016" "a017"))) (not .Values.activityProjection.enabled) (not .Values.roles.privacy.enabled) (not .Values.privacyAuthority.secretName)) -}}
+{{- fail "Day projection requires a011 through a017, activity projection and Privacy" -}}
 {{- end -}}
 {{- if not (kindIs "bool" .Values.activityCourse.enabled) -}}
 {{- fail "activityCourse.enabled must be boolean" -}}
 {{- end -}}
-{{- if and .Values.activityCourse.enabled (or (not (has .Values.migration.revision (list "a012" "a013" "a014" "a015" "a016"))) (not .Values.activityDay.enabled)) -}}
-{{- fail "Course projection requires a012 through a016 and day projection" -}}
+{{- if and .Values.activityCourse.enabled (or (not (has .Values.migration.revision (list "a012" "a013" "a014" "a015" "a016" "a017"))) (not .Values.activityDay.enabled)) -}}
+{{- fail "Course projection requires a012 through a017 and day projection" -}}
 {{- end -}}
 {{- if not (kindIs "bool" .Values.activityBoundaryCredit.enabled) -}}
 {{- fail "activityBoundaryCredit.enabled must be boolean" -}}
 {{- end -}}
-{{- if and .Values.activityBoundaryCredit.enabled (or (not (has .Values.migration.revision (list "a013" "a014" "a015" "a016"))) (not .Values.activityCourse.enabled)) -}}
-{{- fail "Boundary credit requires a013 through a016 and course projection" -}}
+{{- if and .Values.activityBoundaryCredit.enabled (or (not (has .Values.migration.revision (list "a013" "a014" "a015" "a016" "a017"))) (not .Values.activityCourse.enabled)) -}}
+{{- fail "Boundary credit requires a013 through a017 and course projection" -}}
 {{- end -}}
 {{- if .Values.authorityServer.enabled -}}
 {{- $a := .Values.authorityServer -}}

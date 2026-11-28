@@ -1,6 +1,382 @@
 {
   "components": {
     "schemas": {
+      "ActivityBreakdownRow": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "minimum": 0.0,
+            "title": "Active Ms",
+            "type": "integer"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "lesson_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
+          },
+          "level": {
+            "enum": [
+              "course",
+              "lesson"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "practice_ms": {
+            "minimum": 0.0,
+            "title": "Practice Ms",
+            "type": "integer"
+          },
+          "theory_ms": {
+            "minimum": 0.0,
+            "title": "Theory Ms",
+            "type": "integer"
+          },
+          "unique_visitors": {
+            "minimum": 0.0,
+            "title": "Unique Visitors",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unique_visitors",
+          "active_ms",
+          "theory_ms",
+          "practice_ms",
+          "level",
+          "course_id",
+          "lesson_id"
+        ],
+        "title": "ActivityBreakdownRow",
+        "type": "object"
+      },
+      "ActivityDay": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "minimum": 0.0,
+            "title": "Active Ms",
+            "type": "integer"
+          },
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "practice_ms": {
+            "minimum": 0.0,
+            "title": "Practice Ms",
+            "type": "integer"
+          },
+          "theory_ms": {
+            "minimum": 0.0,
+            "title": "Theory Ms",
+            "type": "integer"
+          },
+          "unique_visitors": {
+            "minimum": 0.0,
+            "title": "Unique Visitors",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unique_visitors",
+          "active_ms",
+          "theory_ms",
+          "practice_ms",
+          "date"
+        ],
+        "title": "ActivityDay",
+        "type": "object"
+      },
+      "ActivityDetailsReport": {
+        "additionalProperties": false,
+        "properties": {
+          "lesson_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lesson Id"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ActivityReport"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityBreakdownRow"
+            },
+            "maxItems": 100,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "report",
+          "lesson_id",
+          "rows",
+          "next_offset"
+        ],
+        "title": "ActivityDetailsReport",
+        "type": "object"
+      },
+      "ActivityReport": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "confirmed_as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmation cutoff of the report snapshot in UTC.",
+            "title": "Confirmed As Of"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "current_slot_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the observed period includes an open quarter.",
+            "title": "Current Slot Partial"
+          },
+          "daily": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityDay"
+            },
+            "maxItems": 32,
+            "title": "Daily",
+            "type": "array"
+          },
+          "effective_from_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the first selected Moscow quarter in UTC.",
+            "title": "Effective From Time"
+          },
+          "effective_to_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end of the observed period in UTC.",
+            "title": "Effective To Time"
+          },
+          "from_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "From Time",
+            "type": "string"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "metric_version": {
+            "const": "activity-v1",
+            "default": "activity-v1",
+            "title": "Metric Version",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "complete",
+              "partial",
+              "unknown"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "no_data",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "timezone": {
+            "const": "Europe/Moscow",
+            "default": "Europe/Moscow",
+            "title": "Timezone",
+            "type": "string"
+          },
+          "to_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "To Time",
+            "type": "string"
+          },
+          "totals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActivityValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trusted_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrustedProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "quality",
+          "as_of",
+          "lag_seconds",
+          "course_id",
+          "from_time",
+          "to_time",
+          "totals",
+          "daily"
+        ],
+        "title": "ActivityReport",
+        "type": "object"
+      },
+      "ActivityValues": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "minimum": 0.0,
+            "title": "Active Ms",
+            "type": "integer"
+          },
+          "practice_ms": {
+            "minimum": 0.0,
+            "title": "Practice Ms",
+            "type": "integer"
+          },
+          "theory_ms": {
+            "minimum": 0.0,
+            "title": "Theory Ms",
+            "type": "integer"
+          },
+          "unique_visitors": {
+            "minimum": 0.0,
+            "title": "Unique Visitors",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unique_visitors",
+          "active_ms",
+          "theory_ms",
+          "practice_ms"
+        ],
+        "title": "ActivityValues",
+        "type": "object"
+      },
       "BatchAck": {
         "additionalProperties": false,
         "properties": {
@@ -20,6 +396,462 @@
         "title": "BatchAck",
         "type": "object"
       },
+      "CalendarRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "from_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "From Time",
+            "type": "string"
+          },
+          "known_generation": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Generation"
+          },
+          "known_revisions": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarRevision"
+            },
+            "maxItems": 28,
+            "title": "Known Revisions",
+            "type": "array"
+          },
+          "to_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "To Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "course_id",
+          "from_time",
+          "to_time",
+          "known_generation",
+          "known_revisions"
+        ],
+        "title": "CalendarRequest",
+        "type": "object"
+      },
+      "CalendarResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "confirmed_as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmation cutoff of the report snapshot in UTC.",
+            "title": "Confirmed As Of"
+          },
+          "current_slot_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the observed period includes an open quarter.",
+            "title": "Current Slot Partial"
+          },
+          "daily": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityDay"
+            },
+            "title": "Daily",
+            "type": "array"
+          },
+          "effective_from_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the first selected Moscow quarter in UTC.",
+            "title": "Effective From Time"
+          },
+          "effective_to_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end of the observed period in UTC.",
+            "title": "Effective To Time"
+          },
+          "history_generation": {
+            "title": "History Generation",
+            "type": "string"
+          },
+          "reused_dates": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Reused Dates",
+            "type": "array"
+          },
+          "revisions": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarRevisionOutput"
+            },
+            "title": "Revisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "history_generation",
+          "revisions",
+          "reused_dates",
+          "daily",
+          "as_of"
+        ],
+        "title": "CalendarResponse",
+        "type": "object"
+      },
+      "CalendarRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "token": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "token"
+        ],
+        "title": "CalendarRevision",
+        "type": "object"
+      },
+      "CalendarRevisionOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "format": "date",
+            "title": "Date",
+            "type": "string"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "date",
+          "token"
+        ],
+        "title": "CalendarRevisionOutput",
+        "type": "object"
+      },
+      "ChapterActivityReport": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterActivityRow"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "confirmed_as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmation cutoff of the report snapshot in UTC.",
+            "title": "Confirmed As Of"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "current_slot_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the observed period includes an open quarter.",
+            "title": "Current Slot Partial"
+          },
+          "effective_from_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the first selected Moscow quarter in UTC.",
+            "title": "Effective From Time"
+          },
+          "effective_to_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end of the observed period in UTC.",
+            "title": "Effective To Time"
+          },
+          "from_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "From Time",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "complete",
+              "partial",
+              "unknown"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "no_data",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "To Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "course_id",
+          "from_time",
+          "to_time",
+          "status",
+          "quality",
+          "as_of",
+          "chapters"
+        ],
+        "title": "ChapterActivityReport",
+        "type": "object"
+      },
+      "ChapterActivityRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterActivitySelection"
+            },
+            "maxItems": 100,
+            "title": "Chapters",
+            "type": "array"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "from_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "From Time",
+            "type": "string"
+          },
+          "to_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "To Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "course_id",
+          "from_time",
+          "to_time",
+          "chapters"
+        ],
+        "title": "ChapterActivityRequest",
+        "type": "object"
+      },
+      "ChapterActivityRow": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Ms"
+          },
+          "chapter_id": {
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "practice_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practice Ms"
+          },
+          "theory_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Theory Ms"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "active_ms",
+          "theory_ms",
+          "practice_ms"
+        ],
+        "title": "ChapterActivityRow",
+        "type": "object"
+      },
+      "ChapterActivitySelection": {
+        "additionalProperties": false,
+        "properties": {
+          "chapter_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Chapter Id",
+            "type": "string"
+          },
+          "lesson_ids": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "type": "string"
+            },
+            "title": "Lesson Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "chapter_id",
+          "lesson_ids"
+        ],
+        "title": "ChapterActivitySelection",
+        "type": "object"
+      },
       "ErrorResponse": {
         "additionalProperties": false,
         "properties": {
@@ -28,6 +860,7 @@
               "invalid_request",
               "unauthorized",
               "forbidden",
+              "legacy_ingress_closed",
               "too_large",
               "rate_limited",
               "unavailable"
@@ -122,6 +955,340 @@
           "code"
         ],
         "title": "ItemAck",
+        "type": "object"
+      },
+      "LifetimeActivityRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterActivitySelection"
+            },
+            "maxItems": 100,
+            "title": "Chapters",
+            "type": "array"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "course_id",
+          "chapters"
+        ],
+        "title": "LifetimeActivityRequest",
+        "type": "object"
+      },
+      "MeasuredCalendar": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "confirmed_as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmation cutoff of the report snapshot in UTC.",
+            "title": "Confirmed As Of"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "coverage": {
+            "enum": [
+              "unknown",
+              "partial",
+              "complete"
+            ],
+            "title": "Coverage",
+            "type": "string"
+          },
+          "current_slot_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the observed period includes an open quarter.",
+            "title": "Current Slot Partial"
+          },
+          "current_streak": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Streak"
+          },
+          "days": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "effective_from_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the first selected Moscow quarter in UTC.",
+            "title": "Effective From Time"
+          },
+          "effective_to_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end of the observed period in UTC.",
+            "title": "Effective To Time"
+          },
+          "streak_is_lower_bound": {
+            "title": "Streak Is Lower Bound",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "days",
+          "current_streak",
+          "streak_is_lower_bound",
+          "coverage",
+          "as_of"
+        ],
+        "title": "MeasuredCalendar",
+        "type": "object"
+      },
+      "OutlineActivityLesson": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "minimum": 0.0,
+            "title": "Active Ms",
+            "type": "integer"
+          },
+          "lesson_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Lesson Id",
+            "type": "string"
+          },
+          "practice_ms": {
+            "minimum": 0.0,
+            "title": "Practice Ms",
+            "type": "integer"
+          },
+          "theory_ms": {
+            "minimum": 0.0,
+            "title": "Theory Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lesson_id",
+          "active_ms",
+          "theory_ms",
+          "practice_ms"
+        ],
+        "title": "OutlineActivityLesson",
+        "type": "object"
+      },
+      "OutlineActivityReport": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterActivityRow"
+            },
+            "title": "Chapters",
+            "type": "array"
+          },
+          "confirmed_as_of": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Confirmation cutoff of the report snapshot in UTC.",
+            "title": "Confirmed As Of"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "current_slot_partial": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the observed period includes an open quarter.",
+            "title": "Current Slot Partial"
+          },
+          "effective_from_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the first selected Moscow quarter in UTC.",
+            "title": "Effective From Time"
+          },
+          "effective_to_time": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware RFC 3339 timestamp",
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive end of the observed period in UTC.",
+            "title": "Effective To Time"
+          },
+          "from_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "From Time",
+            "type": "string"
+          },
+          "lessons": {
+            "description": "One row per requested lesson, with observed zero for missing activity.",
+            "items": {
+              "$ref": "#/components/schemas/OutlineActivityLesson"
+            },
+            "maxItems": 2000,
+            "title": "Lessons",
+            "type": "array"
+          },
+          "quality": {
+            "enum": [
+              "complete",
+              "partial",
+              "unknown"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "no_data",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_time": {
+            "description": "Timezone-aware RFC 3339 timestamp",
+            "format": "date-time",
+            "title": "To Time",
+            "type": "string"
+          },
+          "unmapped_lessons": {
+            "description": "Observed course lessons outside the requested outline, ordered by lesson ID.",
+            "items": {
+              "$ref": "#/components/schemas/OutlineActivityLesson"
+            },
+            "title": "Unmapped Lessons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "course_id",
+          "from_time",
+          "to_time",
+          "status",
+          "quality",
+          "as_of",
+          "chapters",
+          "lessons",
+          "unmapped_lessons"
+        ],
+        "title": "OutlineActivityReport",
         "type": "object"
       },
       "ReportRequest": {
@@ -293,6 +1460,69 @@
         "title": "ReportRow",
         "type": "object"
       },
+      "StudentLifetimeActivityRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterActivitySelection"
+            },
+            "maxItems": 100,
+            "title": "Chapters",
+            "type": "array"
+          },
+          "course_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Course Id",
+            "type": "string"
+          },
+          "subject_ref": {
+            "format": "uuid",
+            "title": "Subject Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "course_id",
+          "chapters",
+          "subject_ref"
+        ],
+        "title": "StudentLifetimeActivityRequest",
+        "type": "object"
+      },
+      "TrustedProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "completed_lessons": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Lessons"
+          },
+          "state": {
+            "enum": [
+              "known",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "completed_lessons"
+        ],
+        "title": "TrustedProgress",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -361,7 +1591,7 @@
     }
   },
   "info": {
-    "description": "Collector HTTP exists but durable intake remains unavailable by default; report route is planned only.",
+    "description": "Collector and Query HTTP contracts. The activity POST specification at the base report path remains planned.",
     "title": "Analytics contract specification",
     "version": "2.0.0"
   },
@@ -482,6 +1712,16 @@
             },
             "description": "Scope or subject denied"
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Legacy activity intake is closed"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -535,6 +1775,168 @@
       }
     },
     "/api/analytics/reports/activity": {
+      "get": {
+        "operationId": "getActivityReport",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from_time",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "From Time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to_time",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "To Time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "course_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Course Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subject Ref"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lesson_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lesson Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "history_revisions",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "History Revisions",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "default": "Europe/Moscow",
+              "title": "Timezone",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Activity Report"
+      },
       "post": {
         "operationId": "readActivityReport",
         "requestBody": {
@@ -713,6 +2115,621 @@
         ],
         "summary": "Report",
         "x-implementation-status": "planned"
+      }
+    },
+    "/api/analytics/reports/activity/calendar": {
+      "post": {
+        "operationId": "getActivityCalendar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Activity Calendar"
+      }
+    },
+    "/api/analytics/reports/activity/chapters": {
+      "post": {
+        "operationId": "getChapterActivityReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChapterActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChapterActivityReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Chapter Activity Report"
+      }
+    },
+    "/api/analytics/reports/activity/details": {
+      "get": {
+        "operationId": "getActivityReportDetails",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from_time",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "From Time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to_time",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "To Time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "course_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Course Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subject_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subject Ref"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lesson_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Lesson Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "default": "Europe/Moscow",
+              "title": "Timezone",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 20000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityDetailsReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Activity Report Details"
+      }
+    },
+    "/api/analytics/reports/activity/outline": {
+      "post": {
+        "operationId": "getOutlineActivityReport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChapterActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutlineActivityReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Outline Activity Report"
+      }
+    },
+    "/api/analytics/reports/activity/outline/lifetime": {
+      "post": {
+        "operationId": "getLifetimeActivityOutline",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LifetimeActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutlineActivityReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Lifetime Activity Outline"
+      }
+    },
+    "/api/analytics/reports/activity/outline/lifetime/student": {
+      "post": {
+        "operationId": "getStudentLifetimeActivityOutline",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudentLifetimeActivityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutlineActivityReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Student Lifetime Activity Outline"
+      }
+    },
+    "/api/analytics/reports/measured-calendar": {
+      "get": {
+        "operationId": "measured_calendar_api_analytics_reports_measured_calendar_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "title": "Month",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "course_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Course Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasuredCalendar"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "AnalyticsGrant": []
+          }
+        ],
+        "summary": "Measured Calendar"
       }
     }
   }

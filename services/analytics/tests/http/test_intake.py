@@ -85,6 +85,25 @@ def app_for(context, *, intake=None, catalog=None, fence=None, **kwargs):
 def event(**changes): return {**FIXTURE, **changes}
 
 
+def test_closed_legacy_ingress_preserves_credential_denials_and_bypasses_storage(context):
+    class ClosedStorage:
+        async def accept(self, record, *, deadline):
+            pytest.fail("closed legacy ingress reached storage")
+
+    app = app_for(context, intake=ClosedStorage(), analytics_legacy_intake_closed=True)
+    path = "/api/analytics/events/batch"
+    with TestClient(app) as client:
+        assert client.post(path, json={"events": [event()]}).status_code == 401
+        assert client.post(path, headers=auth(context[0], scope="report:read", role="admin")).status_code == 403
+        response = client.post(path, headers=auth(context[0]), json={"events": [event()]})
+        assert response.status_code == 410
+        assert response.json()["code"] == "legacy_ingress_closed"
+        metrics = client.get("/metrics").text
+        assert "analytics_legacy_ingress_closed 1" in metrics
+        assert "analytics_legacy_write_requests_inflight 0" in metrics
+        assert 'analytics_collector_requests_total{outcome="closed"} 1' in metrics
+
+
 def test_expiry_after_commit_reports_unknown_and_retry_preserves_ids(context, monkeypatch):
     from pymentor_analytics.modules.collector.api import router as route_module
     store = MemoryIntake()

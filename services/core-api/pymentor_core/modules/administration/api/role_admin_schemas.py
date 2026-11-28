@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, RootModel, StringConstraints, field_validator
 from pymentor_core.modules.administration.api.schemas import AdminOverviewResponse, DailyActiveStudentsResponse
+from pymentor_core.modules.analytics_delivery.window_report import RequestedWindowReportMetadata
 
 Id = Annotated[int, Field(gt=0)]
 Count = Annotated[int, Field(ge=0)]
@@ -269,7 +270,7 @@ class CourseStudyTimeDay(DTO):
     without_subscription: CourseStudyTimeCohort | None
 
 
-class AvailableCourseStudyTime(DTO):
+class AvailableCourseStudyTime(RequestedWindowReportMetadata, DTO):
     status: Literal['available']
     quality: Literal['unknown']
     daily: Annotated[list[CourseStudyTimeDay], Field(min_length=30, max_length=30)]

@@ -69,7 +69,15 @@ async def _course_aggregate(request: Request, *, study_time: bool):
                 return _error("forbidden", 403)
             if await state.probe.is_ready() is not True:
                 return _error("unavailable", 503)
-            if study_time:
+            window_reports = getattr(state, "course_window_reports", None)
+            if window_reports is not None:
+                if study_time:
+                    result = await window_reports.read_study_time(grant, snapshot)
+                elif isinstance(snapshot, CourseVisitorDiscovery):
+                    result = await window_reports.discover_visitors(grant, snapshot)
+                else:
+                    result = await window_reports.read_visitors(grant, snapshot)
+            elif study_time:
                 reports = getattr(state, "activity_reports", None)
                 if not isinstance(reports, PostgresProjectionActivityReport):
                     return _error("unavailable", 503)

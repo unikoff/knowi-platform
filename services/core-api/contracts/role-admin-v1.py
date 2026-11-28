@@ -307,6 +307,12 @@ class AvailableCourseStudyTime(DTO):
     status: Literal['available']
     quality: Literal['unknown']
     daily: Annotated[list[CourseStudyTimeDay], Field(min_length=30, max_length=30)]
+    from_time: AwareDatetime | None = None
+    to_time: AwareDatetime | None = None
+    effective_from_time: AwareDatetime | None = None
+    effective_to_time: AwareDatetime | None = None
+    current_slot_partial: bool | None = None
+    confirmed_as_of: AwareDatetime | None = None
 
 
 class UnavailableCourseStudyTime(DTO):

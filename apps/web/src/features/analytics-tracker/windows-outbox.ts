@@ -3,6 +3,8 @@ import {
   OUTBOX_AGE, REQUEST_TIMEOUT, SEND_INTERVAL, WINDOW_MS, bytes, positionId, sortStats, splitWindowSpan, windowEnd, windowId,
   type Ack, type AckOutcome, type CoverageReason, type Snapshot, type Span, type Stat, type WindowKey, type Writer,
 } from './windows';
+import type { WriterOwnership } from './windows-transport';
+import type { PresenceQueue } from './windows-presence';
 
 const DB_NAME = 'knowi:analytics:windows:v1';
 const STORE = 'partition';
@@ -12,11 +14,19 @@ type Pending = { snapshot: Snapshot; body: string; attempts: number; nextAt: num
 type Draft = {
   key: WindowKey; stats: Stat[]; versions: Record<string, string>; seq: number; nextDue: number;
   dirty: boolean; clientFinalSeq?: number; pending?: Pending; confirmed?: Ack; reason?: CoverageReason;
+  activeFrom?: number; activeThrough?: number; serverEpoch?: number;
 };
 export type Lease = { token: string; startedAt: number; until: number };
 export type Partition = {
   subject: string;
   writer: Writer;
+  mode?: 'ownership';
+  ownership?: WriterOwnership;
+  legacyBridge?: {
+    decision: 'none' | 'settled' | 'retained_unconfirmed'; decidedAt: number;
+    legacyWriter?: Writer;
+  };
+  presence?: PresenceQueue;
   lease?: Lease;
   contender?: Lease;
   cursor?: number;
@@ -31,6 +41,21 @@ export const emptyPartition = (subject: string, writer: Writer): Partition => ({
   subject, writer, windows: {}, sendTimes: [], reasons: [],
 });
 
+export function ownedPartition(subject: string, writer: Writer, ownership: WriterOwnership): Partition {
+  return { ...emptyPartition(subject, writer), mode: 'ownership', ownership: { ...ownership } };
+}
+
+/** A writer cannot regain ownership or change its established bounds/epoch through renewal. */
+export function reconcileOwnership(state: Partition, writer: Writer, ownership: WriterOwnership): boolean {
+  const previous = state.ownership;
+  if (state.mode !== 'ownership' || !previous || state.writer.writer_id !== writer.writer_id ||
+    state.writer.writer_generation !== writer.writer_generation || previous.valid_from !== ownership.valid_from ||
+    previous.valid_until !== ownership.valid_until || previous.server_epoch !== ownership.server_epoch ||
+    (!previous.current && ownership.current)) return false;
+  state.ownership = { ...ownership };
+  return true;
+}
+
 export function noteLoss(state: Partition, reason: CoverageReason) {
   if (!state.reasons.includes(reason)) state.reasons.push(reason);
 }
@@ -42,16 +67,35 @@ function quarantine(state: Partition, draft: Draft, reason: CoverageReason) {
 }
 
 function addSpan(state: Partition, span: Span) {
-  const start = Math.max(span.start, state.cursor ?? span.start);
-  if (start >= span.end) return;
-  state.cursor = span.end;
-  for (const piece of splitWindowSpan({ ...span, start })) {
+  let permitted = span;
+  if (state.mode === 'ownership') {
+    const ownership = state.ownership;
+    if (!ownership?.current) { noteLoss(state, 'writer_conflict'); return; }
+    const from = Date.parse(ownership.valid_from), until = Date.parse(ownership.valid_until);
+    if (!Number.isFinite(from) || !Number.isFinite(until) || until <= from) { noteLoss(state, 'writer_conflict'); return; }
+    const start = Math.max(span.start, from), end = Math.min(span.end, until);
+    if (start !== span.start || end !== span.end) noteLoss(state, 'writer_conflict');
+    if (start >= end) return;
+    permitted = { ...span, start, end };
+  }
+  const start = Math.max(permitted.start, state.cursor ?? permitted.start);
+  if (start >= permitted.end) return;
+  state.cursor = permitted.end;
+  for (const piece of splitWindowSpan({ ...permitted, start })) {
     const key = { activity_date: piece.activity_date, slot_no: piece.slot_no };
     const id = windowId(key);
     const draft = state.windows[id] ?? (state.windows[id] = {
       key, stats: [], versions: {}, seq: 0, nextDue: piece.start + SEND_INTERVAL, dirty: false,
     });
     if (draft.reason || draft.clientFinalSeq) continue;
+    if (state.mode === 'ownership') {
+      const epoch = state.ownership?.server_epoch;
+      if (!epoch || (draft.serverEpoch !== undefined && draft.serverEpoch !== epoch)) {
+        quarantine(state, draft, 'epoch_rebase_required');
+        continue;
+      }
+      draft.serverEpoch = epoch;
+    }
     const { position, catalogVersion } = piece.context;
     if (position.course_id && catalogVersion) {
       const known = Object.prototype.hasOwnProperty.call(draft.versions, position.course_id) ? draft.versions[position.course_id] : undefined;
@@ -70,6 +114,10 @@ function addSpan(state: Partition, span: Span) {
     }
     if (existing) existing.active_ms += duration;
     else draft.stats.push({ ...position, active_ms: duration });
+    if (state.mode === 'ownership') {
+      draft.activeFrom = Math.min(draft.activeFrom ?? piece.start, piece.start);
+      draft.activeThrough = Math.max(draft.activeThrough ?? piece.end, piece.end);
+    }
     draft.dirty = true;
   }
 }
@@ -111,13 +159,14 @@ export function updateLease(
 }
 
 function trim(state: Partition, now: number) {
+  const multiplier = state.mode === 'ownership' ? 7 : 1;
   for (const [key, draft] of Object.entries(state.windows)) {
-    if (now <= windowEnd(draft.key) + OUTBOX_AGE) continue;
+    if (now <= windowEnd(draft.key) + OUTBOX_AGE * multiplier) continue;
     if (draft.dirty || draft.pending || !draft.clientFinalSeq) noteLoss(state, 'expired');
     delete state.windows[key];
   }
   const ordered = oldestFirst(state);
-  while (ordered.length > MAX_KEYS || (ordered.length && bytes(JSON.stringify(state.windows)) > MAX_OUTBOX_BYTES)) {
+  while (ordered.length > MAX_KEYS * multiplier || (ordered.length && bytes(JSON.stringify(state.windows)) > MAX_OUTBOX_BYTES * multiplier)) {
     delete state.windows[ordered.shift()![0]];
     noteLoss(state, 'queue_overflow');
   }
@@ -135,10 +184,15 @@ function stageSnapshot(state: Partition, draft: Draft, now: number) {
   if ((final && draft.clientFinalSeq) || (!final && (!draft.dirty || now < draft.nextDue))) return;
   // A no-op context refresh can request a flush between heartbeat checkpoints.
   if (!final && state.lease && state.lease.until > now && (state.cursor ?? 0) < draft.nextDue) return;
+  if (state.mode === 'ownership' && (!state.ownership?.current || !draft.serverEpoch ||
+    draft.activeFrom === undefined || draft.activeThrough === undefined)) return;
   const snapshot: Snapshot = {
-    ...draft.key, ...state.writer, server_epoch: 1, seq: draft.seq + 1,
+    ...draft.key, ...state.writer, server_epoch: draft.serverEpoch ?? 1, seq: draft.seq + 1,
     stats: sortStats(draft.stats).map(row => ({ ...row })),
     catalog_versions: { ...draft.versions }, client_final: final,
+    ...(state.mode === 'ownership' ? {
+      active_from: new Date(draft.activeFrom!).toISOString(), active_through: new Date(draft.activeThrough!).toISOString(),
+    } : {}),
   };
   if (bytes(JSON.stringify(snapshot)) > MAX_SNAPSHOT_BYTES) {
     quarantine(state, draft, 'queue_overflow');
@@ -159,6 +213,25 @@ export function claimSend(state: Partition, now: number, offline: boolean, token
     for (const [, draft] of oldestFirst(state)) stageSnapshot(state, draft, now);
   }
   trim(state, now);
+  for (const [key, draft] of oldestFirst(state)) {
+    const pending = draft.pending;
+    if (!pending || pending.quarantine || pending.nextAt > now) continue;
+    if (pending.attempts >= MAX_ATTEMPTS) {
+      quarantine(state, draft, 'retry_exhausted');
+      continue;
+    }
+    pending.attempts += 1;
+    pending.nextAt = now + REQUEST_TIMEOUT + HEARTBEAT;
+    state.sendTimes.push(now);
+    return { key, pending: structuredClone(pending) };
+  }
+  return null;
+}
+
+/** Only retry an already materialized R1 snapshot. Never stage a dirty legacy tail. */
+export function claimLegacyReceipt(state: Partition, now: number): SendClaim | null {
+  state.sendTimes = state.sendTimes.filter(start => now - start < SEND_INTERVAL);
+  if (state.sendTimes.length >= 12) return null;
   for (const [key, draft] of oldestFirst(state)) {
     const pending = draft.pending;
     if (!pending || pending.quarantine || pending.nextAt > now) continue;
@@ -197,11 +270,11 @@ export class WindowStorageError extends Error {}
 export class WindowOutbox {
   private database?: Promise<IDBDatabase>;
 
-  constructor(private readonly factory: () => IDBFactory) {}
+  constructor(private readonly factory: () => IDBFactory, private readonly databaseName = DB_NAME, private readonly partitionKey = KEY) {}
 
   private open() {
     return this.database ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = this.factory().open(DB_NAME, 1);
+      const request = this.factory().open(this.databaseName, 1);
       request.onupgradeneeded = () => request.result.createObjectStore(STORE);
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('blocked'));
@@ -223,19 +296,63 @@ export class WindowOutbox {
     return new Promise<T>((resolve, reject) => {
       const transaction = database.transaction(STORE, 'readwrite', { durability: 'strict' });
       const store = transaction.objectStore(STORE);
-      const request = store.get(KEY);
+      const request = store.get(this.partitionKey);
       let result: T;
       let failure: unknown;
       request.onsuccess = () => {
         try {
           const update = mutate(request.result as Partition | undefined);
           result = update.result;
-          if (update.state) store.put(update.state, KEY);
+          if (update.state) store.put(update.state, this.partitionKey);
         } catch (error) {
           failure = error;
           transaction.abort();
         }
       };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = () => reject(failure ?? new WindowStorageError());
+      transaction.onerror = () => reject(new WindowStorageError());
+    });
+  }
+
+  /** Atomically bind the R2 provisional partition to the observed R1 partition without altering R1. */
+  async bindLegacyBridge(subject: string, now: number): Promise<'ready' | 'waiting' | 'retry'> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(STORE, 'readwrite', { durability: 'strict' });
+      const store = transaction.objectStore(STORE);
+      const oldRequest = store.get(KEY), newRequest = store.get(this.partitionKey);
+      let result: 'ready' | 'waiting' | 'retry' = 'waiting';
+      let failure: unknown;
+      let completed = 0;
+      const apply = () => {
+        if (++completed !== 2) return;
+        try {
+          const legacy = oldRequest.result as Partition | undefined;
+          const current = newRequest.result as Partition | undefined;
+          if (!current || current.subject !== subject || current.mode !== 'ownership') throw new WindowStorageError();
+          if (current.legacyBridge) { result = 'ready'; return; }
+          if (!legacy || legacy.subject !== subject) {
+            current.legacyBridge = { decision: 'none', decidedAt: now };
+          } else {
+            if ((legacy.lease?.until ?? 0) > now) return;
+            const drafts = Object.values(legacy.windows);
+            if (drafts.some(draft => draft.pending && !draft.pending.quarantine && !draft.reason)) {
+              result = 'retry'; return;
+            }
+            const retained = drafts.some(draft => draft.dirty || draft.pending || draft.reason);
+            current.legacyBridge = {
+              decision: retained ? 'retained_unconfirmed' : 'settled', decidedAt: now,
+              legacyWriter: { ...legacy.writer },
+            };
+            if (retained) noteLoss(current, 'epoch_rebase_required');
+          }
+          store.put(current, this.partitionKey);
+          result = 'ready';
+        } catch (error) { failure = error; transaction.abort(); }
+      };
+      oldRequest.onsuccess = apply;
+      newRequest.onsuccess = apply;
       transaction.oncomplete = () => resolve(result);
       transaction.onabort = () => reject(failure ?? new WindowStorageError());
       transaction.onerror = () => reject(new WindowStorageError());

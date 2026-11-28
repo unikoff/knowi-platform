@@ -25,7 +25,7 @@ URL = "postgresql://analytics_test_query@127.0.0.1:57392/analytics_test"
 PATH = "/internal/analytics/v1/legacy/admin/profile"
 
 
-def app_and_tokens():
+def app_and_tokens(*, window_reports=False):
     actor, target = uuid4(), uuid4()
     key, producer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
     public = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -37,7 +37,8 @@ def app_and_tokens():
         return jwt.encode(claims, key_, algorithm="EdDSA", headers={"typ": "JWT", "kid": "g"})
     class Store:
         database = SimpleNamespace(transaction_guard=True)
-        browser_run_id = uuid4()
+        browser_run_id = None if window_reports else uuid4()
+        browser_presence = window_reports
         closed = False
         async def read_subject(self, namespace, subject, today, **kwargs):
             assert namespace == "core" and subject == target and kwargs["actor"] == actor
@@ -62,8 +63,9 @@ def app_and_tokens():
     return app, store, actor, target, signed, producer
 
 
-def test_profile_signed_admin_target_and_freshness():
-    app, store, _, target, signed, _ = app_and_tokens()
+@pytest.mark.parametrize("window_reports", [False, True])
+def test_profile_signed_admin_target_and_freshness(window_reports):
+    app, store, _, target, signed, _ = app_and_tokens(window_reports=window_reports)
     today = datetime.now(timezone.utc).astimezone(MOSCOW).date()
     params = {"subject_ref": str(target), "year": today.year, "month": today.month}
     client = TestClient(app)

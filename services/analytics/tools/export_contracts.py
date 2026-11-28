@@ -34,7 +34,8 @@ MODELS = {
 
 
 def openapi():
-    app = create_app("collector", Settings(database_url="postgresql://synthetic@localhost:57392/analytics_test"))
+    settings = Settings(database_url="postgresql://synthetic@localhost:57392/analytics_test")
+    app = create_app("collector", settings)
     app.title = "Analytics contract specification"
     app.version = "2.0.0"
     responses = {
@@ -49,10 +50,20 @@ def openapi():
     def report(body: v2.ReportRequest):
         raise NotImplementedError
     schema = app.openapi()
+    query = create_app("query", settings).openapi()
+    for path, operations in query["paths"].items():
+        if path.startswith("/api/analytics/reports/"):
+            schema["paths"].setdefault(path, {}).update(operations)
+    definitions = schema["components"]["schemas"]
+    for name, definition in query["components"]["schemas"].items():
+        if definitions.setdefault(name, definition) != definition:
+            raise ValueError(f"different Collector and Query schema definitions for {name}")
     schema["components"]["securitySchemes"] = {"AnalyticsGrant": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}
     for operation in (schema["paths"]["/api/analytics/events/batch"]["post"], schema["paths"]["/api/analytics/reports/activity"]["post"]):
         operation["security"] = [{"AnalyticsGrant": []}]
-    schema["info"]["description"] = "Collector HTTP exists but durable intake remains unavailable by default; report route is planned only."
+    schema["info"]["description"] = (
+        "Collector and Query HTTP contracts. The activity POST specification at the base report path remains planned."
+    )
     schema["paths"]["/api/analytics/reports/activity"]["post"]["x-implementation-status"] = "planned"
     fixtures = ROOT / "fixtures"
     batch = json.loads((fixtures / "browser-batch.json").read_text(encoding="utf-8"))

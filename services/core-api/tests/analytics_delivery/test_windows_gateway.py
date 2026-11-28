@@ -338,3 +338,53 @@ def test_all_eligible_policy_rejects_conflicting_and_incomplete_config(runtime):
     before_start = grants.configure_policy({**all_env, "ANALYTICS_WINDOWS_T0": "2100-01-01T00:00:00Z"})
     assert before_start is not None and not before_start.permits(SUBJECT)
     assert grants.configure_policy({**all_env, "ANALYTICS_WINDOWS_INTAKE_ENABLED": "0"}) is None
+
+
+
+def test_authoritative_probe_claim_and_receipt_only_forward(runtime, monkeypatch):
+    app, _, calls, _, key, env = runtime
+    app.state.analytics_windows_gateway = gateway.configure({**env, "ANALYTICS_WINDOWS_AUTHORITATIVE_ENABLED": "1"})
+    core_now = datetime(2026, 11, 28, 6, 6, tzinfo=timezone.utc)
+    pg_sample = "2026-11-28T06:09:54.137Z"
+    monkeypatch.setattr(grants, "window_clock", lambda: core_now)
+
+    async def collector(method, endpoint, **kwargs):
+        calls.append((method, endpoint, kwargs))
+        if endpoint.endswith(gateway.OWNERSHIP_PATH):
+            request = json.loads(kwargs["body"])
+            if request["ownership"] == "probe":
+                return 200, json.dumps({"ownership_ready": True, "ownership_server_time": pg_sample}).encode(), {}
+            if request["ownership"] == "renew":
+                return 409, b'{"code":"ownership_lost"}', {}
+            response = {"writer_id": WRITER, "writer_generation": 8, "current": True,
+                        "ownership_server_time": pg_sample,
+                        "valid_from": "2026-11-28T06:10:00Z", "valid_until": "2026-12-05T06:10:00Z"}
+            return 200, json.dumps(response).encode(), {}
+        return 200, b'{"protocol_version":1,"items":[]}', {}
+
+    monkeypatch.setattr(gateway, "http_request", collector)
+    with TestClient(app, cookies={"session": "synthetic"}) as client:
+        probe = client.post(gateway.GRANT_PATH, json={**REQUEST, "ownership": "probe"})
+        assert probe.status_code == 200 and probe.json()["ownership_ready"] is True
+        assert probe.json()["ownership_server_time"] == pg_sample
+        assert probe.json()["server_time"] == core_now.isoformat()
+        claim = client.post(gateway.GRANT_PATH, json={**REQUEST, "ownership": "claim"})
+        assert claim.status_code == 200
+        grant = claim.json()
+        assert grant["writer_generation"] == grant["ownership"]["server_epoch"] == 8
+        assert grant["server_time"] == core_now.isoformat() and grant["ownership_server_time"] == pg_sample
+        assert grant["ownership"] == {"valid_from": "2026-11-28T06:10:00.000Z",
+                                      "valid_until": "2026-12-05T06:10:00.000Z", "server_epoch": 8, "current": True}
+        claims = jwt.decode(grant["grant"], key.public_key(), algorithms=["EdDSA"],
+                            issuer="core-test", audience=grants.AUDIENCE)
+        assert claims["writer_generation"] == 8 and "ownership" not in claims
+        lost = client.post(gateway.GRANT_PATH, json={**REQUEST, "ownership": "renew", "writer_generation": 8})
+        assert lost.status_code == 409 and lost.json()["code"] == "ownership_lost"
+        legacy_token = credential(client)
+        receipt = {**body({"tool_id": "catalog", "course_id": None, "lesson_id": None}), "receipt_only": True}
+        assert client.post(gateway.BATCH_PATH, headers={"Authorization": "Bearer " + legacy_token},
+                           json=receipt).status_code == 200
+    assert len(calls) == 4
+    for call in calls:
+        assert proof(key, call)["body_sha256"] == sha256(call[2]["body"]).hexdigest()
+    assert json.loads(calls[3][2]["body"])["receipt_only"] is True

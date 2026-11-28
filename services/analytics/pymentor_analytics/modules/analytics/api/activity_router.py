@@ -15,8 +15,8 @@ from pymentor_analytics.contracts.privacy_v1 import PrivacyUnavailable
 from pymentor_analytics.contracts.reports_v1 import ActivityDay, ActivityQuery, ActivityReport, ActivityDetailsReport, TrustedProgress
 from pymentor_analytics.contracts.reports_v1 import ActivityBreakdownRow, ChapterActivityRequest, ChapterActivityReport, ChapterActivityRow
 from pymentor_analytics.contracts.reports_v1 import (
-    ActivityLifetimeQuery, ActivityLifetimeSnapshot, LifetimeActivityRequest, OutlineActivityLesson, OutlineActivityReport,
-    StudentLifetimeActivityRequest,
+    ActivityLifetimeQuery, ActivityLifetimeSnapshot, ActivityReportPeriod, LifetimeActivityRequest, OutlineActivityLesson,
+    OutlineActivityReport, StudentLifetimeActivityRequest,
 )
 from pymentor_analytics.modules.analytics.reports.activity_scope import resolve_scope
 from pymentor_analytics.contracts.v2 import AwareTime, Contract, ErrorResponse, Identifier
@@ -69,7 +69,7 @@ class CalendarRevisionOutput(Contract):
     token: str | None
 
 
-class CalendarResponse(Contract):
+class CalendarResponse(ActivityReportPeriod):
     history_generation: str
     revisions: list[CalendarRevisionOutput]
     reused_dates: list[date]
@@ -106,14 +106,21 @@ async def activity_calendar(request: Request, body: CalendarRequest):
     store, probe = getattr(state, "activity_reports", None), getattr(state, "probe", None)
     if store is None or probe is None:
         return _report_unavailable("query_not_ready")
-    if not getattr(store, "day_projection_enabled", False) or not hasattr(store, "_guarded_snapshot"):
+    read_windows_calendar = getattr(store, "read_calendar", None)
+    if read_windows_calendar is None and (
+        not getattr(store, "day_projection_enabled", False) or not hasattr(store, "_guarded_snapshot")
+    ):
         return error_response(501, "unavailable", "Calendar revisions unavailable")
     try:
         timeout = state.settings.db_timeout_seconds
         if not await asyncio.wait_for(probe.is_ready(), timeout=timeout):
             return _report_unavailable("query_not_ready")
-        from pymentor_analytics.adapters.postgres.activity_calendar import read_calendar
-        result = await asyncio.wait_for(read_calendar(store, grant, query, body.known_generation, body.known_revisions), timeout=timeout)
+        if read_windows_calendar is not None:
+            call = read_windows_calendar(grant, query, body.known_generation, body.known_revisions)
+        else:
+            from pymentor_analytics.adapters.postgres.activity_calendar import read_calendar
+            call = read_calendar(store, grant, query, body.known_generation, body.known_revisions)
+        result = await asyncio.wait_for(call, timeout=timeout)
         from fastapi.encoders import jsonable_encoder
         return JSONResponse(jsonable_encoder(result), headers={"Cache-Control": "no-store"})
     except AuthorizationError:
@@ -361,7 +368,8 @@ async def _selected_activity_report(
             field: value if value or report.quality == "complete" else None
             for field, value in sums[chapter.chapter_id].items()}) for chapter in body.chapters]
         result = ChapterActivityReport(course_id=body.course_id, from_time=query.from_time, to_time=query.to_time,
-                                       status=report.status, quality=report.quality, as_of=report.as_of, chapters=rows)
+                                       status=report.status, quality=report.quality, as_of=report.as_of, chapters=rows,
+                                       **report.model_dump(include=set(ActivityReportPeriod.model_fields)))
         if not include_lessons:
             return result
         # A course opening counts as presence with no duration. All observed

@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 import { ArrowLeft, ArrowRight, BookCheck, CalendarDays, Clock3, Hourglass, X } from "lucide-react";
 import type { AccountStatisticsData } from "./AccountStatistics";
 import type { LearnerAnalyticsCatalog } from "./LearnerAnalytics";
@@ -98,10 +99,6 @@ function chartBarSegments(day: CourseTimeValues, metric: TimeMetric): { id: Char
   return segments;
 }
 
-function describeTime(ms: number | null) {
-  return ms === null ? "нет данных" : formatStudyTime(ms);
-}
-
 function acceptsChartHover(event: PointerEvent<HTMLElement>) {
   return event.pointerType === "mouse" && event.currentTarget.ownerDocument.defaultView
     ?.matchMedia("(any-hover: hover) and (any-pointer: fine)").matches;
@@ -142,11 +139,15 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
   const dates = useMemo(() => periodDates(period, endDate), [period, endDate]);
   const progressLessons = useMemo(() => flattenCourseLessons(data.courses), [data.courses]);
   const measurement = useMemo(() => acceptCourseSnapshot(timeState === "ready" || timeState === "stale" ? timeData : null, courseId, dates), [timeData, timeState, courseId, dates]);
+  const measuredByWindow = measurement.measurementWindow !== undefined;
+  const formatTime = (ms: number | null) => formatStudyTime(ms, measuredByWindow);
+  const describeTime = (ms: number | null) => ms === null ? "нет данных" : formatTime(ms);
   const credit = useMemo(() => !demo && data.tracksLoaded ? completionCreditSnapshot(courseId, dates, progressLessons) : null,
     [courseId, data.tracksLoaded, dates, demo, progressLessons]);
-  const timeLoading = !credit?.totals.activeMs && (timeState === "pending" || timeState === "loading");
+  const periodCredit = measuredByWindow ? null : credit;
+  const timeLoading = !periodCredit?.totals.activeMs && (timeState === "pending" || timeState === "loading");
   const loadingValue = <span className="course-stats__loading" aria-hidden="true" />;
-  const snapshot = useMemo(() => mergeStudyTime(measurement, credit), [measurement, credit]);
+  const snapshot = useMemo(() => mergeStudyTime(measurement, periodCredit), [measurement, periodCredit]);
   const outlineState = useMemo<ChapterTimeState | undefined>(() => {
     if (demo) return undefined;
     if (!chapterTime?.report) return chapterTime;
@@ -156,6 +157,7 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
   }, [chapterTime, courseId, demo]);
   const outline = outlineState?.status === "ready" ? outlineState.report : null;
   const completeOutline = outline?.status === "ok" || outline?.status === "no_data" ? outline : null;
+  const outlineMeasuredByWindow = completeOutline?.effective_from_time !== undefined;
   const lessonRowsComplete = demo ? demoProgressSnapshot !== undefined : completeOutline !== null;
   const lessonTimeLoading = !credit && (outlineState?.status === "pending" || outlineState?.status === "loading");
   const progressSnapshot = useMemo<CourseTimeSnapshot>(() => {
@@ -163,8 +165,8 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
     const lessons = completeOutline ? [...completeOutline.lessons, ...completeOutline.unmapped_lessons].map(row => ({
       lessonId: row.lesson_id, activeMs: row.active_ms, theoryMs: row.theory_ms, practiceMs: row.practice_ms,
     })) : [];
-    return {...snapshot, lessons: mergeLessonStudyTime(lessons, credit?.lessons ?? [])};
-  }, [completeOutline, credit, demo, demoProgressSnapshot, snapshot]);
+    return {...snapshot, lessons: outlineMeasuredByWindow ? lessons : mergeLessonStudyTime(lessons, credit?.lessons ?? [])};
+  }, [completeOutline, credit, demo, demoProgressSnapshot, outlineMeasuredByWindow, snapshot]);
   const activeDate = selectedDate !== null && dates.includes(selectedDate) ? selectedDate : null;
   const tabStopDate = dates.includes(focusedDate) ? focusedDate : endDate;
   const selectedDay = snapshot.days.find(day => day.date === activeDate);
@@ -422,8 +424,8 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
     : !measured ? "Данные о времени недоступны" : null;
   const coverageNotice = measured && snapshot.quality === "partial" ? "Замеры доступны частично." : null;
   const chartNotice = [noRecordedTime ? "За этот период 0 мин" : null, statusText, coverageNotice].filter(Boolean).join(" · ");
-  const totalStudyTime = formatStudyTime(snapshot.totals.activeMs);
-  const averageStudyTime = formatStudyTime(averageMs);
+  const totalStudyTime = formatTime(snapshot.totals.activeMs);
+  const averageStudyTime = formatTime(averageMs);
   const peakDailyTime = Math.max(0, ...snapshot.days.map(day => day.activeMs ?? 0));
   const previewDay = snapshot.days.find(day => day.date === previewTarget);
   const previewValues = previewTarget === "ring" ? detailValues : previewDay;
@@ -444,6 +446,8 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
         <strong className="course-stats__metric-value" data-ready={measured} key={totalStudyTime}>
           {timeLoading ? loadingValue : totalStudyTime}
         </strong>
+        {measuredByWindow && (credit?.totals.activeMs ?? 0) > 0 &&
+          <small>Условное время по истории завершений {formatStudyTime(credit?.totals.activeMs ?? null)}</small>}
         <div className="course-stats__metric-trace" aria-hidden="true">
           {snapshot.days.map(day => <span key={day.date} data-observed={day.activeMs !== null}>
             {day.activeMs !== null && day.activeMs > 0 && <i style={{ "--cs-activity-ratio": day.activeMs / peakDailyTime } as CSSProperties} />}
@@ -486,6 +490,7 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
       </div>
     </section>
 
+    <MeasurementWindowNote report={measurement.measurementWindow} className="course-stats__notice" />
     <section className="course-stats__card course-stats__timeline" aria-label="Время занятий по дням" ref={timeline}>
       <header className="course-stats__card-heading course-stats__history-head">
         <h3>История занятий</h3>
@@ -564,7 +569,7 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
         <div className="course-stats__distribution" data-state={distributionState} data-preview={previewTarget === "ring"}>
           {!ringAvailable && <span className="course-stats__distribution-ring" aria-hidden="true" />}
           <div className="course-stats__distribution-total" aria-live="polite" aria-atomic="true">
-            <strong>{timeLoading ? loadingValue : formatStudyTime(detailValues.activeMs)}</strong>
+            <strong>{timeLoading ? loadingValue : formatTime(detailValues.activeMs)}</strong>
             {metric !== "activeMs" && detailValues.activeMs !== null && <small>всего</small>}
           </div>
           {!timeLoading && <button className="course-stats__distribution-trigger" type="button"
@@ -592,12 +597,12 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
         onPointerLeave={event => { if (acceptsChartHover(event) && previewTarget) leavePreview(previewTarget); }}>
         <div className="course-stats__chart-preview-heading">
           <span>{previewLabel}</span>
-          <strong>{formatStudyTime(previewValues.activeMs)}</strong>
+          <strong>{formatTime(previewValues.activeMs)}</strong>
         </div>
         <dl>
           {chartBreakdown(previewValues).map(row => <div key={row.id} data-segment={row.id} data-spotlight={row.id === previewSegment}>
             <dt><i />{row.label}</dt>
-            <dd>{row.share !== null && <small>{row.share}%</small>}<strong>{formatStudyTime(row.ms)}</strong></dd>
+            <dd>{row.share !== null && <small>{row.share}%</small>}<strong>{formatTime(row.ms)}</strong></dd>
           </div>)}
         </dl>
       </div>}

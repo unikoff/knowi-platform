@@ -31,10 +31,13 @@ class Result:
 class Session:
     def __init__(self, rows=(), deleted=False):
         self.rows, self.deleted, self.calls = rows, deleted, []
+        self.ready = True
 
-    async def execute(self, query, params):
+    async def execute(self, query, params=None):
         sql = str(query)
         self.calls.append((sql, params))
+        if "lock_student_activity_readiness" in sql:
+            return Result(self.ready)
         if "subject_fences" in sql:
             return Result(self.deleted)
         if "WITH selected" in sql:
@@ -65,12 +68,13 @@ def run(store, roster=None, **kwargs):
         ACTOR, NOW, deadline=time.monotonic() + 5, **kwargs))
 
 
-def test_aggregate_boundaries_and_authorized_mapping():
+@pytest.mark.parametrize("window_reports", [False, True])
+def test_aggregate_boundaries_and_authorized_mapping(window_reports):
     # PostgreSQL grouped rows: 21:30 UTC falls on the following Moscow day.
     rows = [SimpleNamespace(subject_ref=FIRST, day=date(2026, 11, 18), total=2, weekly=1, fact_count=3),
             SimpleNamespace(subject_ref=SECOND, day=date(2026, 11, 17), total=1, weekly=1, fact_count=3)]
     store = Store(rows)
-    result = run(store, {SECOND: 5, ACTOR: 9, FIRST: 4}, course_id="python")
+    result = run(store, {SECOND: 5, ACTOR: 9, FIRST: 4}, course_id="python", window_reports=window_reports)
     assert len(result["daily_lessons_completed"]) == 30
     assert result["daily_lessons_completed"][0] == {"date": "2026-10-20", "lessons_completed": 0}
     assert result["daily_lessons_completed"][-1] == {"date": "2026-11-18", "lessons_completed": 2}
@@ -81,6 +85,8 @@ def test_aggregate_boundaries_and_authorized_mapping():
     assert locks == sorted(subject_lock_key(subject) for subject in (ACTOR, FIRST, SECOND))
     sql, args = store.session.calls[-1]
     assert "core_transfer_projection" in sql and "lesson_progress" in sql and "LIMIT 100001" in sql
+    assert ("analytics.core_activity_facts" in sql) is window_reports
+    assert ("analytics.activity_facts" in sql) is not window_reports
     assert args["course"] == "python" and args["subjects"] == [FIRST, SECOND]
     assert args["week_start"] == NOW - timedelta(days=7)
     assert args["trend_start"] == datetime(2026, 10, 19, 21, tzinfo=timezone.utc)
@@ -102,3 +108,11 @@ def test_empty_roster_and_guard_required():
     store.database.transaction_guard = None
     with pytest.raises(IntakeUnavailable):
         run(store)
+
+
+def test_window_completion_requires_published_core_source():
+    store = Store()
+    store.session.ready = False
+    with pytest.raises(IntakeUnavailable):
+        run(store, window_reports=True)
+    assert store.coverage_call is None

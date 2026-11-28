@@ -1,4 +1,4 @@
-"""Unwired PostgreSQL transfer adapter; requires the staged a007 expansion."""
+"""PostgreSQL storage for trusted Core facts, projections and receipts."""
 import asyncio
 from datetime import date, datetime, time as daytime, timedelta, timezone
 import json
@@ -21,10 +21,21 @@ from pymentor_analytics.modules.analytics.core_transfer.history import condition
 
 CONSUMER = "core.transfer.projection"
 VERSION = 1
+LEGACY_FACTS = "analytics.activity_facts"
+CORE_FACTS = "analytics.core_activity_facts"
+
+_WINDOW_DELETION_PENDING = text("SELECT analytics.student_activity_v3_subject_pending(:subject)")
 
 
-async def has_core_schema(session):
-    """Detect expansion in each transaction, including online a006→a007 upgrades."""
+async def has_core_schema(session, *, window_reports=False):
+    """Check only the storage layout selected for this deployment."""
+    if window_reports:
+        row = (await session.execute(text("""SELECT
+            to_regclass('analytics.core_activity_facts') IS NOT NULL,
+            to_regclass('analytics.activity_fact_identities') IS NOT NULL,
+            to_regclass('analytics.core_transfer_entities') IS NOT NULL,
+            to_regclass('analytics.core_transfer_projection') IS NOT NULL"""))).one()
+        return all(row)
     row = (await session.execute(text("""SELECT
         EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=to_regclass('analytics.activity_facts')
           AND attname='source_kind' AND NOT attisdropped),
@@ -35,24 +46,37 @@ async def has_core_schema(session):
     return row[0]
 
 
-async def has_snapshot_proof_schema(session):
-    row = (await session.execute(text("""SELECT to_regclass('analytics.core_snapshot_proofs') IS NOT NULL,
+async def has_snapshot_proof_schema(session, *, window_reports=False):
+    facts = CORE_FACTS if window_reports else LEGACY_FACTS
+    trigger = "core_activity_fact_inserted" if window_reports else "core_snapshot_fact_inserted"
+    row = (await session.execute(text(f"""SELECT to_regclass('analytics.core_snapshot_proofs') IS NOT NULL,
         to_regprocedure('analytics.invalidate_core_snapshot_proofs(text,uuid,bigint)') IS NOT NULL,
-        to_regprocedure('analytics.core_snapshot_fact_inserted()') IS NOT NULL,
-        EXISTS(SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('analytics.activity_facts')
-            AND tgname='core_snapshot_fact_inserted' AND NOT tgisinternal AND tgenabled IN ('O','A')
-            AND tgfoid=to_regprocedure('analytics.core_snapshot_fact_inserted()') AND tgtype=5)"""))).one()
+        to_regprocedure('analytics.{trigger}()') IS NOT NULL,
+        EXISTS(SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('{facts}')
+            AND tgname='{trigger}' AND NOT tgisinternal AND tgenabled IN ('O','A')
+            AND tgfoid=to_regprocedure('analytics.{trigger}()') AND tgtype=5)"""))).one()
     if len(set(row)) != 1:
         raise IntakeUnavailable("incomplete snapshot proof schema")
     return row[0]
 
 
+async def require_core_report_source(session):
+    ready = (await session.execute(text("SELECT analytics.lock_student_activity_readiness()"))).scalar_one()
+    if ready is not True:
+        raise IntakeUnavailable("Core activity source is unavailable")
+
+
 class PostgresCoreTransfer:
-    def __init__(self, database, *, browser_run_id=None):
+    def __init__(self, database, *, browser_run_id=None, window_reports=False, browser_presence=False):
         if browser_run_id is not None and not isinstance(browser_run_id, UUID):
             raise ValueError("invalid browser projection generation")
+        if (type(window_reports) is not bool or type(browser_presence) is not bool
+                or (window_reports and browser_run_id is not None) or (browser_presence and not window_reports)):
+            raise ValueError("invalid Core reporting storage configuration")
         self.database = database
-        self.browser_run_id = browser_run_id
+        self.window_reports = window_reports
+        self.facts_table = CORE_FACTS if window_reports else LEGACY_FACTS
+        self.browser_run_id, self.browser_presence = browser_run_id, browser_presence
         self.backpressure = PostgresBackpressure()
         self._projection_cursor = None
 
@@ -79,10 +103,10 @@ class PostgresCoreTransfer:
                     raise IntakeForbidden()
                 first, second = event_dedup_lock_key(namespace, event_id)
                 await session.execute(text("SELECT pg_advisory_xact_lock(:first,:second)"), {"first": first, "second": second})
-                prior = (await session.execute(text("""SELECT f.canonical_hash,f.subject_ref,f.source_kind,
+                prior = (await session.execute(text(f"""SELECT f.canonical_hash,f.subject_ref,f.source_kind,
                     EXISTS(SELECT 1 FROM analytics.core_transfer_entities e WHERE e.producer_namespace=f.producer_namespace
                       AND e.event_id=f.event_id AND e.subject_ref=f.subject_ref AND e.canonical_hash=f.canonical_hash) AS entity_present
-                    FROM analytics.activity_facts f WHERE f.producer_namespace=:ns AND f.event_id=:event"""), args)).one_or_none()
+                    FROM {self.facts_table} f WHERE f.producer_namespace=:ns AND f.event_id=:event"""), args)).one_or_none()
                 if prior:
                     if prior.canonical_hash != digest or prior.subject_ref != subject or prior.source_kind != "core_transfer_v1":
                         return "conflict"
@@ -96,19 +120,33 @@ class PostgresCoreTransfer:
                     if not exists:
                         raise IntakeUnavailable("stored fact missing job and processing receipt")
                     return "accepted"
+                if self.window_reports:
+                    identity_kind = await self._identity_kind(session, args)
+                    if identity_kind == "core_transfer_v1":
+                        raise IntakeUnavailable("stored Core identity missing fact")
+                    if identity_kind is not None:
+                        return "conflict"
                 validate_event(event)
                 existing = (await session.execute(text("""SELECT canonical_hash FROM analytics.core_transfer_entities
                     WHERE producer_namespace=:ns AND subject_ref=:subject AND entity_key=:entity AND revision=:revision"""), args)).scalar_one_or_none()
                 if existing is not None:
                     return "conflict"
-                # Once a009 exists, every Core fact INSERT must fire its atomic
-                # proof invalidation trigger, even for older supported writers.
-                await has_snapshot_proof_schema(session)
+                # a007 remains a supported legacy layout. The R2 layout
+                # always requires atomic a009 proof invalidation.
+                proof_schema = await has_snapshot_proof_schema(session, window_reports=self.window_reports)
+                if self.window_reports and not proof_schema:
+                    raise IntakeUnavailable("Core snapshot proof schema unavailable")
                 await self.backpressure.check(session, subject=subject, new_fact=True, new_jobs=1)
-                await session.execute(text("""INSERT INTO analytics.activity_facts
-                    (producer_namespace,event_id,subject_ref,course_id,catalog_version,lesson_id,
-                     started_at,received_at,canonical_hash,hash_version,accepted_event,source_kind)
-                    VALUES (:ns,:event,:subject,NULL,NULL,NULL,NULL,clock_timestamp(),:hash,1,CAST(:body AS jsonb),'core_transfer_v1')"""), args)
+                if self.window_reports:
+                    insert = """INSERT INTO analytics.core_activity_facts
+                        (producer_namespace,event_id,subject_ref,received_at,canonical_hash,hash_version,accepted_event)
+                        VALUES (:ns,:event,:subject,clock_timestamp(),:hash,1,CAST(:body AS jsonb))"""
+                else:
+                    insert = """INSERT INTO analytics.activity_facts
+                        (producer_namespace,event_id,subject_ref,course_id,catalog_version,lesson_id,
+                         started_at,received_at,canonical_hash,hash_version,accepted_event,source_kind)
+                        VALUES (:ns,:event,:subject,NULL,NULL,NULL,NULL,clock_timestamp(),:hash,1,CAST(:body AS jsonb),'core_transfer_v1')"""
+                await session.execute(text(insert), args)
                 await self._after_fact()
                 await session.execute(text("""INSERT INTO analytics.core_transfer_entities
                     (producer_namespace,event_id,subject_ref,entity_key,revision,canonical_hash)
@@ -119,15 +157,20 @@ class PostgresCoreTransfer:
             await self._after_commit()
         return "accepted"
 
+    async def _identity_kind(self, session, args):
+        return (await session.execute(text("""SELECT source_kind FROM analytics.activity_fact_identities
+            WHERE producer_namespace=:ns AND event_id=:event"""), args)).scalar_one_or_none()
+
     async def receipt(self, namespace, event_id, digest, *, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise IntakeUnavailable()
         args = {"ns": namespace, "event": event_id}
+        identity_table = "analytics.activity_fact_identities" if self.window_reports else LEGACY_FACTS
         async with asyncio.timeout(remaining):
             async with self.database.transaction() as session:
                 # Discover subject without holding a row lock; re-read under its lock.
-                subject = (await session.execute(text("""SELECT subject_ref FROM analytics.activity_facts
+                subject = (await session.execute(text(f"""SELECT subject_ref FROM {identity_table}
                     WHERE producer_namespace=:ns AND event_id=:event"""), args)).scalar_one_or_none()
                 if subject is None:
                     return "absent"
@@ -136,7 +179,7 @@ class PostgresCoreTransfer:
                 deleted = (await session.execute(text("SELECT deleted FROM analytics.subject_fences WHERE subject_ref=:subject"), args)).scalar_one_or_none()
                 if deleted is True:
                     raise IntakeForbidden()
-                row = (await session.execute(text("""SELECT f.canonical_hash,f.source_kind,
+                row = (await session.execute(text(f"""SELECT f.canonical_hash,f.source_kind,
                     EXISTS(SELECT 1 FROM analytics.core_transfer_entities e WHERE e.producer_namespace=f.producer_namespace
                       AND e.event_id=f.event_id AND e.subject_ref=f.subject_ref AND e.canonical_hash=f.canonical_hash) AS entity_present,
                     (EXISTS(SELECT 1 FROM analytics.processing_jobs j WHERE j.producer_namespace=f.producer_namespace
@@ -145,9 +188,15 @@ class PostgresCoreTransfer:
                     OR EXISTS(SELECT 1 FROM analytics.processing_receipts r WHERE r.producer_namespace=f.producer_namespace
                       AND r.event_id=f.event_id AND r.subject_ref=f.subject_ref
                       AND r.consumer=:consumer AND r.consumer_version=:version)) AS job
-                    FROM analytics.activity_facts f WHERE f.producer_namespace=:ns AND f.event_id=:event
+                    FROM {self.facts_table} f WHERE f.producer_namespace=:ns AND f.event_id=:event
                     AND f.subject_ref=:subject"""), {**args, "consumer": CONSUMER, "version": VERSION})).one_or_none()
                 if row is None:
+                    if self.window_reports:
+                        identity_kind = await self._identity_kind(session, args)
+                        if identity_kind == "core_transfer_v1":
+                            raise IntakeUnavailable("stored Core identity missing fact")
+                        if identity_kind is not None:
+                            return "conflict"
                     return "absent"
                 if row.canonical_hash != digest or row.source_kind != "core_transfer_v1":
                     return "conflict"
@@ -171,6 +220,8 @@ class PostgresCoreTransfer:
         args = {"ns": namespace, "subject": subject, "today": (visit_through or today).isoformat(), "start": start, "end": end}
         async with asyncio.timeout(remaining):
             async with self.database.transaction() as session:
+                if self.window_reports:
+                    await require_core_report_source(session)
                 identities = {subject} | ({actor} if actor is not None else set())
                 for key in sorted({subject_lock_key(identity) for identity in identities}):
                     await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
@@ -185,8 +236,8 @@ class PostgresCoreTransfer:
                 coverage = None
                 if require_coverage:
                     coverage = await self._coverage(session, namespace, [subject], {subject: None}, {subject: fence.epoch if fence else 0})
-                browser = await self._browser_days(session, [subject], end=visit_through or today) if self.browser_run_id else None
-                base = """ FROM analytics.core_transfer_projection p JOIN analytics.activity_facts f
+                browser = await self._browser_days(session, [subject], end=visit_through or today) if self.browser_run_id or self.browser_presence else None
+                base = f""" FROM analytics.core_transfer_projection p JOIN {self.facts_table} f
                     ON f.producer_namespace=p.producer_namespace AND f.event_id=p.event_id AND f.subject_ref=p.subject_ref
                     WHERE p.producer_namespace=:ns AND p.subject_ref=:subject AND f.source_kind='core_transfer_v1' """
                 cutoff = "" if include_all_visits else " AND f.accepted_event->'payload'->>'activity_date' <= :today "
@@ -226,6 +277,8 @@ class PostgresCoreTransfer:
         args = {"ns": namespace, "subject": subject, "start": start.isoformat(), "end": end.isoformat()}
         async with asyncio.timeout(remaining):
             async with self.database.transaction() as session:
+                if self.window_reports:
+                    await require_core_report_source(session)
                 for key in sorted({subject_lock_key(identity) for identity in ({subject} | ({actor} if actor else set()))}):
                     await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
                 for identity in {subject} | ({actor} if actor else set()):
@@ -236,8 +289,8 @@ class PostgresCoreTransfer:
                     if identity == subject:
                         epoch = fence.epoch if fence else 0
                 coverage = (await self._coverage(session, namespace, [subject], {subject: None}, {subject: epoch}))[0]
-                dates = (await session.execute(text("""SELECT DISTINCT f.accepted_event->'payload'->>'activity_date' AS day
-                    FROM analytics.activity_facts f
+                dates = (await session.execute(text(f"""SELECT DISTINCT f.accepted_event->'payload'->>'activity_date' AS day
+                    FROM {self.facts_table} f
                     WHERE f.producer_namespace=:ns AND f.subject_ref=:subject AND f.source_kind='core_transfer_v1'
                       AND f.accepted_event->>'kind'='legacy_activity_day'
                       AND f.accepted_event->'revision'='0'::jsonb
@@ -262,6 +315,8 @@ class PostgresCoreTransfer:
             raise ValueError("invalid required revision vector")
         async with asyncio.timeout(remaining):
             async with self.database.transaction() as session:
+                if self.window_reports:
+                    await require_core_report_source(session)
                 identities = set(ordered) | ({actor} if actor is not None else set())
                 for key in sorted({subject_lock_key(subject) for subject in identities}):
                     await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
@@ -275,9 +330,9 @@ class PostgresCoreTransfer:
                 if stale:
                     raise IntakeUnavailable("trusted roster requires refresh")
                 coverage = await self._coverage(session, namespace, ordered, required_revisions) if required_revisions is not None else None
-                browser = await self._browser_days(session, ordered, start=today - timedelta(days=29), end=today) if self.browser_run_id else None
-                rows = (await session.execute(text("""SELECT p.subject_ref, f.accepted_event->'payload' AS payload
-                    FROM analytics.core_transfer_projection p JOIN analytics.activity_facts f
+                browser = await self._browser_days(session, ordered, start=today - timedelta(days=29), end=today) if self.browser_run_id or self.browser_presence else None
+                rows = (await session.execute(text(f"""SELECT p.subject_ref, f.accepted_event->'payload' AS payload
+                    FROM analytics.core_transfer_projection p JOIN {self.facts_table} f
                       ON f.producer_namespace=p.producer_namespace AND f.event_id=p.event_id AND f.subject_ref=p.subject_ref
                     WHERE p.producer_namespace=:ns AND p.subject_ref=ANY(CAST(:subjects AS uuid[]))
                       AND f.source_kind='core_transfer_v1' AND f.accepted_event->>'kind'='legacy_activity_day'
@@ -296,13 +351,16 @@ class PostgresCoreTransfer:
 
     async def read_completion_summary(self, namespace, roster, actor, at, *, deadline, **scope):
         from pymentor_analytics.adapters.postgres.core_completion_summary import read_completion_summary
-        return await read_completion_summary(self, namespace, roster, actor, at, deadline=deadline, **scope)
+        return await read_completion_summary(self, namespace, roster, actor, at, deadline=deadline,
+                                             window_reports=self.window_reports, **scope)
 
     async def _browser_days(self, session, subjects, *, start=None, end):
-        """Subject locks are held; one snapshot checks every bucket before using days."""
+        """Read browser days with the caller's subject locks and privacy guard."""
         if self.database.transaction_guard is None:
             raise IntakeUnavailable("privacy barrier unavailable")
         await self.database.transaction_guard(session)
+        if self.window_reports:
+            return await self._window_presence_days(session, subjects, start=start, end=end)
         locked = (await session.execute(text("SELECT analytics.lock_activity_projection_run(:run)"),
                                         {"run": self.browser_run_id})).scalar_one()
         if locked is not True:
@@ -353,6 +411,27 @@ class PostgresCoreTransfer:
             {"subjects": subjects, "lower": lower, "upper": upper})).one()
         if row.n > 300000 or row.bad or row.day_count > 10000 or row.edge_items > 100000 or row.edge_bytes > 33554432:
             raise IntakeUnavailable("activity projection unavailable or exceeds bounds")
+        return {"days": row.days, "as_of": row.as_of.astimezone(timezone.utc).isoformat()}
+
+    async def _window_presence_days(self, session, subjects, *, start, end):
+        row = (await session.execute(text("""WITH bounds AS (
+            SELECT statement_timestamp() AS as_of
+        ), days AS MATERIALIZED (
+            SELECT DISTINCT p.subject_ref, p.activity_date AS day
+            FROM analytics.student_activity_presence p CROSS JOIN bounds b
+            WHERE p.subject_ref=ANY(CAST(:subjects AS uuid[]))
+              AND p.first_confirmed_at<=b.as_of
+              AND (CAST(:start AS date) IS NULL OR p.activity_date>=:start)
+              AND p.activity_date<=LEAST(CAST(:end AS date), (b.as_of AT TIME ZONE 'Europe/Moscow')::date)
+            LIMIT 10001
+        )
+        SELECT b.as_of,count(days.day) AS day_count,
+            coalesce(jsonb_agg(jsonb_build_object('subject_ref',days.subject_ref,'day',days.day)
+                        ORDER BY days.subject_ref,days.day) FILTER (WHERE days.day IS NOT NULL),'[]'::jsonb) AS days
+        FROM bounds b LEFT JOIN days ON true GROUP BY b.as_of"""),
+            {"subjects": subjects, "start": start, "end": end})).one()
+        if row.day_count > 10000:
+            raise IntakeUnavailable("activity presence unavailable or exceeds bounds")
         return {"days": row.days, "as_of": row.as_of.astimezone(timezone.utc).isoformat()}
 
     async def _coverage(self, session, namespace, subjects, required_revisions, epochs=None):
@@ -417,9 +496,9 @@ class PostgresCoreTransfer:
                 deleted = (await session.execute(text("SELECT deleted FROM analytics.subject_fences WHERE subject_ref=:subject"), args)).scalar_one_or_none()
                 if deleted is True:
                     return False
-                row = (await session.execute(text("""SELECT j.producer_namespace,j.event_id,f.accepted_event,f.canonical_hash,
+                row = (await session.execute(text(f"""SELECT j.producer_namespace,j.event_id,f.accepted_event,f.canonical_hash,
                     e.entity_key,e.revision FROM analytics.processing_jobs j
-                    JOIN analytics.activity_facts f USING (producer_namespace,event_id,subject_ref)
+                    JOIN {self.facts_table} f USING (producer_namespace,event_id,subject_ref)
                     JOIN analytics.core_transfer_entities e USING (producer_namespace,event_id,subject_ref)
                     WHERE j.consumer=:consumer AND j.consumer_version=:version AND j.subject_ref=:subject
                       AND f.source_kind='core_transfer_v1'
@@ -450,7 +529,7 @@ class PostgresCoreTransfer:
                 await session.execute(text("""UPDATE analytics.processing_jobs SET status='completed'
                     WHERE producer_namespace=:ns AND event_id=:event AND subject_ref=:subject
                     AND consumer=:consumer AND consumer_version=:version"""), args)
-                if await has_snapshot_proof_schema(session):
+                if await has_snapshot_proof_schema(session, window_reports=self.window_reports):
                     await session.execute(text("""UPDATE analytics.core_snapshot_proofs SET status='pending',attempts=0,
                         next_attempt_at=clock_timestamp(),last_failure=NULL WHERE producer_namespace=:ns
                         AND subject_ref=:subject AND cut_revision>=:revision AND status IN ('pending','quarantined')"""), args)
@@ -464,11 +543,12 @@ class CheckedDeletionStatus:
     that client's previous session and must not share PrivacyRuntime's client.
     The database role needs read-only access to the listed privacy obligations.
     """
-    def __init__(self, database, authority_client, *, producer_by_namespace):
+    def __init__(self, database, authority_client, *, producer_by_namespace, window_reports=False):
         if not isinstance(authority_client, AuthorityClient):
             raise ValueError("verified AuthorityClient is required")
         self.database = database
         self.client = authority_client
+        self.window_reports = window_reports
         self.producers = dict(producer_by_namespace)
         if not self.producers or any(not isinstance(k, str) or not k or not isinstance(v, str) or not v for k, v in self.producers.items()):
             raise ValueError("invalid authority producer mapping")
@@ -506,7 +586,7 @@ class CheckedDeletionStatus:
                 args = {"subject": subject_ref, "control": control_id, "seq": prior}
                 async with self.database.transaction() as session:
                     await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": subject_lock_key(subject_ref)})
-                    if not await has_core_schema(session):
+                    if not await has_core_schema(session, window_reports=self.window_reports):
                         raise IntakeUnavailable("Core schema unavailable")
                     row = (await session.execute(text("""SELECT r.payload_hash,r.subject_ref,r.fence_epoch,r.phase,
                         s.authority_id,s.applied_through,f.epoch AS current_epoch,f.deleted
@@ -519,26 +599,29 @@ class CheckedDeletionStatus:
                         raise IntakeUnavailable("local privacy journal mismatch")
                     if row.phase != "complete" or row.applied_through < page.frame.high_watermark or not row.deleted or row.current_epoch < epoch or row.fence_epoch < epoch:
                         return "pending"
-                    proof_check = (" OR EXISTS(SELECT 1 FROM analytics.core_snapshot_proofs WHERE subject_ref=:subject)"
-                                   if await has_snapshot_proof_schema(session) else "")
-                    if await has_activity_projection_schema(session):
-                        proof_check += " OR EXISTS(SELECT 1 FROM analytics.activity_projection_buckets WHERE subject_ref=:subject)"
-                    if await has_activity_day_projection_schema(session):
-                        proof_check += (" OR EXISTS(SELECT 1 FROM analytics.activity_projection_days WHERE subject_ref=:subject)"
-                                        " OR EXISTS(SELECT 1 FROM analytics.activity_projection_day_sources WHERE subject_ref=:subject)")
-                    if await has_activity_course_projection_schema(session):
-                        proof_check += (" OR EXISTS(SELECT 1 FROM analytics.activity_course_buckets WHERE subject_ref=:subject)"
-                                        " OR EXISTS(SELECT 1 FROM analytics.activity_course_days WHERE subject_ref=:subject)")
-                    remaining_data = (await session.execute(text("""SELECT
-                        EXISTS(SELECT 1 FROM analytics.activity_facts WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.processing_jobs WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.processing_receipts WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.processing_results WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.processing_leases WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.processing_replays WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.admission_subject_windows WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.core_transfer_entities WHERE subject_ref=:subject)
-                        OR EXISTS(SELECT 1 FROM analytics.core_transfer_projection WHERE subject_ref=:subject)""" + proof_check), args)).scalar_one()
+                    if self.window_reports:
+                        remaining_data = (await session.execute(_WINDOW_DELETION_PENDING, args)).scalar_one()
+                    else:
+                        proof_check = (" OR EXISTS(SELECT 1 FROM analytics.core_snapshot_proofs WHERE subject_ref=:subject)"
+                                       if await has_snapshot_proof_schema(session) else "")
+                        if await has_activity_projection_schema(session):
+                            proof_check += " OR EXISTS(SELECT 1 FROM analytics.activity_projection_buckets WHERE subject_ref=:subject)"
+                        if await has_activity_day_projection_schema(session):
+                            proof_check += (" OR EXISTS(SELECT 1 FROM analytics.activity_projection_days WHERE subject_ref=:subject)"
+                                            " OR EXISTS(SELECT 1 FROM analytics.activity_projection_day_sources WHERE subject_ref=:subject)")
+                        if await has_activity_course_projection_schema(session):
+                            proof_check += (" OR EXISTS(SELECT 1 FROM analytics.activity_course_buckets WHERE subject_ref=:subject)"
+                                            " OR EXISTS(SELECT 1 FROM analytics.activity_course_days WHERE subject_ref=:subject)")
+                        remaining_data = (await session.execute(text("""SELECT
+                            EXISTS(SELECT 1 FROM analytics.activity_facts WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.processing_jobs WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.processing_receipts WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.processing_results WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.processing_leases WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.processing_replays WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.admission_subject_windows WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.core_transfer_entities WHERE subject_ref=:subject)
+                            OR EXISTS(SELECT 1 FROM analytics.core_transfer_projection WHERE subject_ref=:subject)""" + proof_check), args)).scalar_one()
                     if remaining_data or not page.is_fresh():
                         return "pending"
                     return "accepted"

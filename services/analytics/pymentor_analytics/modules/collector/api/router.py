@@ -13,7 +13,7 @@ from pymentor_analytics.contracts.v2 import (BatchAck, ErrorResponse, ItemAck, M
 from pymentor_analytics.modules.collector.application.admission import authorize_collection
 from pymentor_analytics.modules.collector.application.metadata import build_record
 from pymentor_analytics.contracts.metadata_v1 import MetadataRejected
-from pymentor_analytics.modules.collector.ports import IntakeForbidden, IntakeOverloaded, IntakeUnavailable
+from pymentor_analytics.modules.collector.ports import IntakeForbidden, IntakeOverloaded, IntakeUnavailable, LegacyIngressClosed
 from .errors import error_response
 
 router = APIRouter()
@@ -45,11 +45,16 @@ def _grant_is_expired(grant):
     return time.time() >= grant.expires_at
 
 
+def _ingress_closed():
+    return error_response(410, "legacy_ingress_closed", "Legacy activity intake is closed")
+
+
 @router.post("/api/analytics/events/batch", response_model=BatchAck, operation_id="collectBrowserBatch",
     responses={
         400: {"model": ErrorResponse, "description": "Invalid envelope"},
         401: {"model": ErrorResponse, "description": "Invalid grant", "headers": {"WWW-Authenticate": {"schema": {"type": "string"}}}},
         403: {"model": ErrorResponse, "description": "Scope or subject denied"},
+        410: {"model": ErrorResponse, "description": "Legacy activity intake is closed"},
         413: {"model": ErrorResponse, "description": "Batch too large"},
         429: {"model": ErrorResponse, "description": "Backpressure", "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}}},
         503: {"model": ErrorResponse, "description": "Unavailable or outcome unknown"},
@@ -70,6 +75,8 @@ async def batch(request: Request):
         return error_response(401, "unauthorized", "Invalid credential", {"WWW-Authenticate": "Bearer"})
     if grant.role != "user" or grant.scope != "collect":
         return error_response(403, "forbidden", "Access denied")
+    if getattr(state, "legacy_intake_closed", False):
+        return _ingress_closed()
     try:
         if not await state.probe.is_ready():
             return error_response(503, "unavailable", "Intake unavailable")
@@ -131,6 +138,10 @@ async def batch(request: Request):
             durable_receipt_seen = durable_receipt_seen or outcome in {"accepted", "duplicate"}
             output.append(ItemAck(index=index, event_id=event_id, status=outcome, code=codes[outcome]))
         return BatchAck(items=output)
+    except LegacyIngressClosed:
+        if durable_receipt_seen:
+            return error_response(503, "unavailable", "Legacy intake closed after part of the batch was committed")
+        return _ingress_closed()
     except (AuthorizationError, IntakeForbidden):
         if durable_receipt_seen:
             return error_response(503, "unavailable", "Outcome unknown; retry the same event IDs after restoring authorization")

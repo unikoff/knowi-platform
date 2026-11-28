@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from pymentor_analytics.adapters.auth.config import validate_authority_key_separation
 from pymentor_analytics.adapters.postgres.database import Database
+from pymentor_analytics.adapters.postgres.privacy import _CONTROL_LOCK
 from pymentor_analytics.adapters.postgres.student_windows_backfill import BackfillError, LiveProof, StudentWindowsBackfill
 from pymentor_analytics.adapters.postgres.student_windows_backfill_verify import observe_core, verify
 from pymentor_analytics.adapters.postgres.student_windows_backfill_coverage import CoverageWitness
@@ -67,6 +68,8 @@ def parser():
     result.add_argument("--run-id", type=UUID, required=True)
     result.add_argument("--t0", type=aware_clock, required=True)
     result.add_argument("--mode", choices=("plan", "apply", "barrier", "close-v2", "verify"), required=True)
+    result.add_argument("--schema-revision", choices=("a016", "a017"), default=SCHEMA,
+                        help="explicit a017 successor profile; default preserves the original a016 contract")
     result.add_argument("--batch-size", type=positive_count, default=100)
     result.add_argument("--max-batches", type=positive_count, default=100)
     result.add_argument("--proof", type=Path)
@@ -113,11 +116,16 @@ def verify_target(args, processor_dsn, inspector_dsn):
         if owner != (f"{args.database}_migrate",):
             raise BackfillError("database owner mismatch")
         if args.target == "local":
-            if connection.execute("SELECT version_num FROM public.alembic_version").fetchall() != [(SCHEMA,)]:
+            if connection.execute("SELECT version_num FROM public.alembic_version").fetchall() != [(args.schema_revision,)]:
                 raise BackfillError("local migration revision mismatch")
             sentinels = connection.execute("SELECT token FROM public.analytics_test_sentinel").fetchall()
             if len(sentinels) != 1 or sha256(sentinels[0][0].encode()).hexdigest() != args.sentinel_sha256:
                 raise BackfillError("local target sentinel mismatch")
+        elif args.schema_revision == "a017":
+            if connection.execute("SELECT pg_try_advisory_xact_lock_shared(%s,%s)", _CONTROL_LOCK).fetchone() != (True,):
+                raise BackfillError("successor schema transition in progress")
+            if connection.execute("SELECT analytics.backfill_schema_revision()").fetchall() != [("a017",)]:
+                raise BackfillError("successor migration revision mismatch")
 
 
 def load_proof(path, run_id, t0):
@@ -171,6 +179,17 @@ async def apply(backfill, *, size, limit):
                 steps=step, step_budget=limit, observed_barrier=checkpoint["accepted_position"])
 
 
+async def guard_successor_schema(session):
+    """Hold the same DDL barrier through a017 work; a018 can never race this transaction."""
+    locked = (await session.execute(text("SELECT pg_try_advisory_xact_lock_shared(:first,:second)"),
+                                  {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+    if locked is not True:
+        raise BackfillError("successor schema transition in progress")
+    actual = (await session.execute(text("SELECT analytics.backfill_schema_revision()"))).scalar_one()
+    if actual != "a017":
+        raise BackfillError("successor migration revision mismatch")
+
+
 async def run(args, settings, authority, core_url, witness):
     database = Database(settings)
     recovery_permit = host_boot_permitted if settings.host_boot_recovery_gate else None
@@ -190,6 +209,13 @@ async def run(args, settings, authority, core_url, witness):
             await runtime.check_in_transaction(session)
     else:
         guard = runtime.check_in_transaction
+    if args.schema_revision == "a017":
+        base_guard = guard
+
+        async def guarded_successor(session):
+            await guard_successor_schema(session)
+            await base_guard(session)
+        guard = guarded_successor
     database.transaction_guard = database.transaction_exit_guard = guard
     runtime.start()
     try:
@@ -214,10 +240,12 @@ async def run(args, settings, authority, core_url, witness):
             result = dict(status="CHECKPOINT", checkpoint=await backfill.barrier(close=args.mode == "close-v2"))
         elif args.details is not None:
             with args.details.open("x", encoding="utf-8") as details:
-                result = await verify(backfill, core_reader=core_reader, witness=witness, details=details)
+                result = await verify(backfill, core_reader=core_reader, witness=witness, details=details,
+                                      schema_revision=args.schema_revision)
         else:
-            result = await verify(backfill, core_reader=core_reader, witness=witness)
-        return dict(version=VERSION, schema=SCHEMA, mode=args.mode, proof_sha256=proof_sha256, **result)
+            result = await verify(backfill, core_reader=core_reader, witness=witness,
+                                  schema_revision=args.schema_revision)
+        return dict(version=VERSION, schema=args.schema_revision, mode=args.mode, proof_sha256=proof_sha256, **result)
     finally:
         await runtime.stop()
         await database.close()
@@ -272,7 +300,7 @@ def main(argv=None):
         result = asyncio.run(run(args, settings, authority, core_url, witness))
     except (BackfillError, TimeoutError, PrivacyUnavailable, SQLAlchemyError, psycopg.Error,
             OSError, ValidationError, ValueError, TypeError) as error:
-        result = dict(version=VERSION, schema=SCHEMA, mode=args.mode, status="STOP",
+        result = dict(version=VERSION, schema=args.schema_revision, mode=args.mode, status="STOP",
                       reason=str(error) if isinstance(error, BackfillError) else type(error).__name__)
     if "checkpoint" in result:
         checkpoint = result["checkpoint"]

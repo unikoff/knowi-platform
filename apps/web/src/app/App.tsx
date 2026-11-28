@@ -67,6 +67,9 @@ function PlatformToolTracking({ tool, courseId }: { tool: ToolId; courseId: stri
   const { onActiveTool } = useAnalyticsTrackerIdentity({
     enabled: Boolean(actor), toolsEnabled: true,
     windowsEnabled: import.meta.env.VITE_ANALYTICS_WINDOWS_ENABLED === "true",
+    v2Enabled: import.meta.env.VITE_ANALYTICS_V2_WRITE_ENABLED !== "false",
+    ownershipEnabled: import.meta.env.VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED === "true",
+    presenceEnabled: import.meta.env.VITE_ANALYTICS_PRESENCE_ENABLED === "true",
     identityKey: actor ? `${actor.id}:${revision}` : null,
     subjectRef: actor?.account_ref ?? null,
     role: actor?.role ?? null,

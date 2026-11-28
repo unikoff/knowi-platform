@@ -56,6 +56,9 @@ test('missing and invalid times differ from observed zero', () => {
   assert.equal(formatStudyTime(1), '< 1 мин');
   assert.equal(formatStudyTime(60000), '1 мин');
   assert.equal(formatStudyTime(3660000), '1 ч 1 мин');
+  assert.equal(formatStudyTime(null, true), '—');
+  assert.equal(formatStudyTime(0, true), '0 мин');
+  assert.equal(formatStudyTime(90000, true), '1 мин 30 с');
 });
 
 test('course chart scales each metric by its own highest observed day', () => {

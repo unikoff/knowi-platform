@@ -3,7 +3,7 @@ import calendar
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from pymentor_analytics.contracts.reports_v1 import ActivityQuery
+from pymentor_analytics.contracts.reports_v1 import ActivityQuery, ActivityReportPeriod
 from pymentor_analytics.modules.collector.ports import IntakeUnavailable
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -35,6 +35,7 @@ async def read_measured_calendar(store, grant, year: int, month: int, *, now: da
     times = (monthly["as_of"], recent["as_of"])
     result = {"days": days, "current_streak": streak or None, "streak_is_lower_bound": bool(streak),
               "coverage": "unknown", "as_of": min(times) if all(times) else None}
+    result.update({key: monthly[key] for key in ActivityReportPeriod.model_fields if key in monthly})
     if course_id is not None:
         result["course_id"] = course_id
     return result

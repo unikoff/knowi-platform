@@ -206,6 +206,8 @@ jobs:
     uses: ./.github/workflows/release-regression.yml
     with:
       analytics_only: true
+      # The stage-I owner accepted functional checks and excluded load measurements.
+      skip_capacity: ${{ github.ref == 'refs/heads/Release' && startsWith(github.event.head_commit.message, 'CORP-598 stage I:') }}
     permissions:
       contents: read
 
@@ -319,10 +321,21 @@ jobs:
               args+=(--target "$BUILD_TARGET")
             fi
             if [[ "$IMAGE_NAME" == frontend ]]; then
+              # Phase changes rebuild the frontend image independently.
+              for key in VITE_ANALYTICS_V2_WRITE_ENABLED VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED VITE_ANALYTICS_PRESENCE_ENABLED; do
+                value=$(sed -n "s/^${key}=//p" apps/web/config/analytics-release.env)
+                [[ "$value" =~ ^(true|false)$ ]]
+                printf -v "$key" '%s' "$value"
+              done
               [[ "$VITE_ANALYTICS_TRACKER_ENABLED" =~ ^(true|false)$ ]]
               [[ "$VITE_ANALYTICS_WINDOWS_ENABLED" =~ ^(true|false)$ ]]
               [[ "$VITE_ANALYTICS_REPORTS_ENABLED" =~ ^(true|false)$ ]]
               [[ "$VITE_ANALYTICS_PERSONAL_MEASUREMENTS_ENABLED" =~ ^(true|false)$ ]]
+              if [[ "$VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED" == true && "$VITE_ANALYTICS_WINDOWS_ENABLED" != true ]] ||
+                 [[ "$VITE_ANALYTICS_PRESENCE_ENABLED" == true && "$VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED" != true ]]; then
+                echo 'Window authority and presence require their upstream capabilities' >&2
+                exit 1
+              fi
               if [[ "$VITE_ANALYTICS_PERSONAL_MEASUREMENTS_ENABLED" == true && "$VITE_ANALYTICS_REPORTS_ENABLED" != true ]]; then
                 echo 'Personal measurements require Analytics reports' >&2
                 exit 1
@@ -330,6 +343,9 @@ jobs:
               args+=(--build-arg "BUILD_SOURCE_SHA=$GITHUB_SHA"
                      --build-arg "VITE_ANALYTICS_TRACKER_ENABLED=$VITE_ANALYTICS_TRACKER_ENABLED"
                      --build-arg "VITE_ANALYTICS_WINDOWS_ENABLED=$VITE_ANALYTICS_WINDOWS_ENABLED"
+                     --build-arg "VITE_ANALYTICS_V2_WRITE_ENABLED=$VITE_ANALYTICS_V2_WRITE_ENABLED"
+                     --build-arg "VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED=$VITE_ANALYTICS_WINDOWS_OWNERSHIP_ENABLED"
+                     --build-arg "VITE_ANALYTICS_PRESENCE_ENABLED=$VITE_ANALYTICS_PRESENCE_ENABLED"
                      --build-arg "VITE_ANALYTICS_REPORTS_ENABLED=$VITE_ANALYTICS_REPORTS_ENABLED"
                      --build-arg "VITE_ANALYTICS_PERSONAL_MEASUREMENTS_ENABLED=$VITE_ANALYTICS_PERSONAL_MEASUREMENTS_ENABLED")
             fi

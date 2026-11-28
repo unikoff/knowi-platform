@@ -308,6 +308,41 @@ def test_transaction_readiness_uses_original_sql_and_current_proof(failure, sql_
     asyncio.run(run())
 
 
+def test_windows_only_restore_requires_current_authority_and_subject_fence_access():
+    class Session:
+        applied = 0
+        fences_available = True
+
+        async def execute(self, statement):
+            sql = str(statement)
+            assert "activity_facts" not in sql
+            if "subject_fences" in sql and not self.fences_available:
+                raise PermissionError("missing fence access")
+            return SimpleNamespace(one_or_none=lambda: SimpleNamespace(
+                authority_id="authority", applied_through=self.applied))
+
+    session = Session()
+
+    class Sessions:
+        @asynccontextmanager
+        async def begin(self):
+            yield session
+
+    async def run():
+        client = Client()
+        client.hwm = 1
+        gate = PrivacyRuntime(client, SimpleNamespace(timeout=1, sessions=Sessions()), windows_only=True)
+        assert not await gate.is_ready()
+        await gate.tick()
+        assert not await gate.is_ready()
+        session.applied = 1
+        assert await gate.is_ready()
+        session.fences_available = False
+        assert not await gate.is_ready()
+
+    asyncio.run(run())
+
+
 def test_poll_and_singleflight_readiness_reach_live_cursor_before_queued_query_transactions():
     from pymentor_analytics.adapters.postgres.database import Database
     from pymentor_analytics.app.config import Settings

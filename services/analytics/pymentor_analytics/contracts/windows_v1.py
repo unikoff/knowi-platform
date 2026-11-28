@@ -71,11 +71,11 @@ AckCode = Literal[
     "payload_conflict", "non_monotonic", "ownership_conflict", "invalid_snapshot",
     "subject_forbidden", "writer_forbidden", "course_forbidden", "tool_forbidden",
     "invalid_active_ms", "window_budget_exceeded", "catalog_conflict",
-    "too_large", "future_clock", "too_late", "privacy_forbidden",
+    "too_large", "future_clock", "too_late", "privacy_forbidden", "outside_ownership",
 ]
 ErrorCode = Literal[
     "invalid_request", "unsupported_version", "unauthorized", "forbidden",
-    "too_large", "rate_limited", "capability_off", "unavailable", "privacy_unavailable",
+    "too_large", "rate_limited", "capability_off", "unavailable", "privacy_unavailable", "ownership_lost",
 ]
 
 _ACK_CODES = {
@@ -87,7 +87,7 @@ _ACK_CODES = {
     "rejected": {
         "invalid_snapshot", "subject_forbidden", "writer_forbidden", "course_forbidden",
         "tool_forbidden", "invalid_active_ms", "window_budget_exceeded", "catalog_conflict",
-        "too_large", "future_clock", "too_late", "privacy_forbidden",
+        "too_large", "future_clock", "too_late", "privacy_forbidden", "outside_ownership",
     },
 }
 
@@ -326,7 +326,7 @@ def snapshot_rejection(error: ValidationError, raw_snapshot: Mapping[str, Any]) 
     if "subject_ref" in raw_snapshot or "student_id" in raw_snapshot:
         return "subject_forbidden"
     for issue in error.errors(include_input=False):
-        if issue["type"] in {"window_budget_exceeded", "catalog_conflict"}:
+        if issue["type"] in {"window_budget_exceeded", "catalog_conflict", "outside_ownership"}:
             return issue["type"]
         if issue["loc"] and issue["loc"][-1] == "active_ms":
             return "invalid_active_ms"
@@ -387,13 +387,15 @@ def split_interval(start: datetime, end: datetime) -> tuple[tuple[WindowCoordina
     return tuple(rows)
 
 
-def validate_window_age(coordinate: WindowCoordinate, received_at: datetime) -> AckCode | None:
+def validate_window_age(
+    coordinate: WindowCoordinate, received_at: datetime, *, max_age: timedelta = ACCEPT_WINDOW_AGE,
+) -> AckCode | None:
     if received_at.utcoffset() is None:
         raise ValueError("trusted aware clock required")
     start, end = window_bounds(coordinate)
     if start > received_at + FUTURE_SKEW:
         return "future_clock"
-    if received_at > end + ACCEPT_WINDOW_AGE:
+    if received_at > end + max_age:
         return "too_late"
     return None
 

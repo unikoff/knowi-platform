@@ -11,7 +11,11 @@ const source = fs.readFileSync(new URL("./AccountStatistics.tsx", import.meta.ur
 const code = ts.transpileModule(source, {compilerOptions: {jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
 let state;
 const output = {exports: {}};
-new Function("require", "module", "exports", code)(name => name === "./useAccountStatistics" ? {useAccountStatistics: () => state} : require(name), output, output.exports);
+new Function("require", "module", "exports", code)(name => {
+  if (name === "./useAccountStatistics") return {useAccountStatistics: () => state};
+  if (name === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
+  return require(name);
+}, output, output.exports);
 const data = {tracksLoaded: true, completedLessons: 0, totalLessons: 0, overallProgress: 0, activeDays: null, currentStreak: null, weeklyLessonsCompleted: null, courses: []};
 const render = () => renderToStaticMarkup(React.createElement(output.exports.AccountStatistics, {data, courseId: "backend", userId: 1}));
 

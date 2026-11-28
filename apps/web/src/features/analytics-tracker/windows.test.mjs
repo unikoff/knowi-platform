@@ -19,7 +19,7 @@ function load(name, imports = {}) {
 const windows = load('./windows.ts');
 const { backoff, checkWindowAck, snapshotHash, splitWindowSpan } = windows;
 const { emitWindowAckWitness } = load('./windows-witness.ts', { './windows': windows });
-const { claimSend, emptyPartition, settleSend, updateLease, WindowOutbox, WindowStorageError } = load('./windows-outbox.ts', { './windows': windows });
+const { claimSend, emptyPartition, ownedPartition, reconcileOwnership, settleSend, updateLease, WindowOutbox, WindowStorageError } = load('./windows-outbox.ts', { './windows': windows });
 const legacyTransport = load('./transport.ts');
 const { ServerClock } = legacyTransport;
 const { WindowAccountChanged, WindowHttpError, WindowTransport } =
@@ -438,6 +438,16 @@ test('opt-in receipt keeps ordered bounded ACKs and clears on stop', async () =>
   const receipt = createWindowReceipt(win);
   const panel = body.children[0], content = panel.children[1];
   const read = () => JSON.parse(content.textContent);
+  assert.equal(read().requests, undefined);
+  const utc = '2026-11-27T06:00:00.500Z';
+  receipt.observeRequest({ kind: 'ownership_probe', status: 200, observed_at: utc, ready: true,
+    ownership_server_time: utc, url: '/private', token: 'secret', subject });
+  receipt.observeRequest({ kind: 'presence', status: 204, observed_at: utc, ready: true, body: subject });
+  assert.deepEqual(read().requests, {
+    ownership_probe: { status: 200, observed_at: utc, ready: true, ownership_server_time: utc },
+    presence: { status: 204, observed_at: utc },
+  });
+  assert.equal(read().last_ordinal, 0);
   const fixture = contract.cases['602-Е'], snapshot = fixture.offline_body.windows[0];
   const digest = await snapshotHash(snapshot);
   const accepted = checkWindowAck({ protocol_version: 1, items: [fixture.correct_ack] }, snapshot, digest);
@@ -466,9 +476,11 @@ test('opt-in receipt keeps ordered bounded ACKs and clears on stop', async () =>
   delayed[3].resolve('after-stop');
   await outstanding;
   assert.equal(panel.removed, true);
+  receipt.observeRequest({ kind: 'presence', status: 503, observed_at: utc });
   assert.equal(content.textContent, '');
 
   const secondReceipt = createWindowReceipt(win);
+  assert.equal(JSON.parse(body.children.at(-1).children[1].textContent).requests, undefined);
   for (let index = 0; index < 33; index++) void secondReceipt.show(accepted, subject);
   assert.equal(JSON.parse(body.children.at(-1).children[1].textContent).evicted, 1);
   const log = JSON.parse(body.children.at(-1).children[1].textContent);
@@ -476,4 +488,213 @@ test('opt-in receipt keeps ordered bounded ACKs and clears on stop', async () =>
   assert.equal(log.records.length, 32);
   assert.equal(log.records[0].ordinal, 2);
   secondReceipt.close();
+});
+
+
+test('609-D ACK binds exact own contribution while permitting a protected aggregate', async () => {
+  const base = contract.cases['602-Е'].offline_body.windows[0];
+  const snapshot = { ...base, active_from: '2026-11-27T06:10:00.000Z', active_through: '2026-11-27T06:15:00.000Z' };
+  const digest = await snapshotHash(snapshot);
+  const own = { ...snapshot, payload_hash: digest, revision: 7, rebase_at: '2026-11-27T06:10:00.000Z' };
+  const aggregate = { ...own, stats: [{ ...snapshot.stats[0], active_ms: snapshot.stats[0].active_ms + 1 }] };
+  const ack = { ...snapshot, index: 0, payload_hash: digest, status: 'committed', code: 'committed',
+    confirmed: aggregate, confirmed_contribution: own };
+  const check = row => checkWindowAck({ protocol_version: 1, items: [row] }, snapshot, digest);
+  assert.equal(check(ack).kind, 'accepted');
+  assert.equal(check({ ...ack, confirmed: null }).kind, 'accepted');
+  assert.equal(check({ ...ack, status: 'duplicate', code: 'same_payload' }).kind, 'accepted');
+  assert.equal(check({ ...ack, confirmed_contribution: null }).kind, 'retry');
+  assert.equal(check({ ...ack, confirmed_contribution: { ...own, stats: aggregate.stats } }).kind, 'retry');
+  assert.equal(check({ ...ack, confirmed_contribution: { ...own, seq: own.seq + 1 } }).kind, 'retry');
+  assert.equal(check({ ...ack, confirmed: { ...aggregate, payload_hash: 'a'.repeat(64) } }).kind, 'retry');
+  assert.equal(check({ ...ack, confirmed: { ...aggregate, stats: [{ ...aggregate.stats[0], active_ms: -1 }] } }).kind, 'retry');
+  assert.equal(check({ ...ack, confirmed: { ...aggregate, stats: [aggregate.stats[0], aggregate.stats[0]] } }).kind, 'retry');
+  assert.equal(check({ ...ack, status: 'stale', code: 'stale_epoch' }).kind, 'quarantine');
+  const outside = check({ ...ack, status: 'rejected', code: 'outside_ownership', payload_hash: null });
+  assert.equal(outside.kind, 'quarantine');
+  assert.equal(outside.reason, 'writer_conflict');
+  const future = check({ ...ack, status: 'rejected', code: 'future_clock', payload_hash: null });
+  assert.equal(future.kind, 'retry');
+  assert.equal(future.reason, 'clock_untrusted');
+});
+
+
+test('presence capability failure does not disable existing windows delivery', async () => {
+  const source = { now: () => ({ wall: Date.parse(contract.clock), mono: 0 }), uuid: () => writer.writer_id, random: () => 1 };
+  const lifecycle = new AbortController();
+  const paths = [];
+  const transport = new WindowTransport(source, subject, async (path, init) => {
+    paths.push(path);
+    if (path.endsWith('/grant')) return new Response(JSON.stringify({ ...writer, protocol_version: 1, grant: 'synthetic',
+      subject_ref: subject, server_time: contract.clock, expires_at: new Date(source.now().wall + 300_000).toISOString() }));
+    assert.equal(init.headers.Authorization, 'Bearer synthetic');
+    if (path.endsWith('/presence')) return new Response(null, { status: 404 });
+    return new Response(JSON.stringify({ protocol_version: 1, items: [] }));
+  }, '/presence-independent');
+  await transport.authorize(writer, lifecycle.signal);
+  await assert.rejects(transport.sendPresence('{}', lifecycle.signal, false), error => error.status === 404);
+  assert.equal(transport.unsupportedCapability, false);
+  assert.deepEqual(await transport.send('{}', lifecycle.signal, false), { protocol_version: 1, items: [] });
+  assert.equal(paths.length, 3);
+});
+
+
+test('609-D ownership grant rejects missing capability, malformed bounds and stale generation', async () => {
+  const source = { now: () => ({ wall: Date.parse(contract.clock), mono: 0 }), uuid: () => writer.writer_id, random: () => 1 };
+  const signal = new AbortController().signal;
+  const ownership = { valid_from: new Date(source.now().wall - 60_000).toISOString(),
+    valid_until: new Date(source.now().wall + 86_400_000).toISOString(), server_epoch: 4, current: true };
+  const data = { ...writer, writer_generation: 4, protocol_version: 1, grant: 'synthetic', subject_ref: subject,
+    server_time: contract.clock, ownership_server_time: new Date(source.now().wall).toISOString(),
+    expires_at: new Date(source.now().wall + 300_000).toISOString(), ownership };
+  const seen = [];
+  const transport = new WindowTransport(source, subject, async (_path, init) => {
+    seen.push(JSON.parse(init.body));
+    return new Response(JSON.stringify(data));
+  }, '/r2-grant-test');
+  const claimed = await transport.authorizeOwnership(writer, 'claim', signal);
+  assert.equal(claimed.writer.writer_generation, 4);
+  assert.deepEqual(claimed.ownership, ownership);
+  assert.equal(seen[0].ownership, 'claim');
+  const renewed = await transport.authorizeOwnership(claimed.writer, 'renew', signal);
+  assert.equal(renewed.ownership.current, true);
+  assert.equal(seen[1].ownership, 'renew');
+
+  for (const bad of [
+    { ...data, ownership: undefined },
+    { ...data, ownership: { ...ownership, valid_from: '2026-02-31T00:00:00.000Z' } },
+    { ...data, ownership: { ...ownership, valid_until: ownership.valid_from } },
+    { ...data, ownership: { ...ownership, server_epoch: 0 } },
+    { ...data, ownership: { ...ownership, current: false } },
+  ]) {
+    const t = new WindowTransport(source, subject, async () => new Response(JSON.stringify(bad)), '/r2-invalid');
+    await assert.rejects(t.authorizeOwnership(writer, 'claim', signal));
+    assert.equal(t.hasGrant(), false);
+  }
+  const stale = new WindowTransport(source, subject, async () => new Response(JSON.stringify(data)), '/r2-stale');
+  await assert.rejects(stale.authorizeOwnership(writer, 'renew', signal));
+  assert.equal(stale.hasGrant(), false);
+  const old = { ...data, ownership: { ...ownership, current: false } };
+  const historical = new WindowTransport(source, subject, async () => new Response(JSON.stringify(old)), '/r2-old');
+  assert.equal((await historical.authorizeOwnership(claimed.writer, 'renew', signal)).ownership.current, false);
+});
+
+
+test('609-D local contribution respects ownership boundaries and retries an immutable pending body', async () => {
+  const start = Date.parse('2026-11-27T06:00:00.000Z');
+  const from = start + 5_000, until = start + 70_000;
+  const owner = { valid_from: new Date(from).toISOString(), valid_until: new Date(until).toISOString(), server_epoch: 4, current: true };
+  const ownerWriter = { ...writer, writer_generation: 4 };
+  const state = ownedPartition(subject, ownerWriter, owner);
+  updateLease(state, 'tab', start + 10_000, start, [{ start, end: start + 10_000, context: theory }], false);
+  updateLease(state, 'tab', start + 20_000, start, [{ start: start + 10_000, end: start + 20_000, context: theory }], false);
+  updateLease(state, 'tab', start + 30_000, start, [{ start: start + 20_000, end: start + 30_000, context: theory }], false);
+  updateLease(state, 'tab', start + 40_000, start, [{ start: start + 30_000, end: start + 40_000, context: theory }], false);
+  updateLease(state, 'tab', start + 50_000, start, [{ start: start + 40_000, end: start + 50_000, context: theory }], false);
+  updateLease(state, 'tab', start + 60_000, start, [{ start: start + 50_000, end: start + 60_000, context: theory }], false);
+  updateLease(state, 'tab', start + 70_000, start, [{ start: start + 60_000, end: start + 75_000, context: theory }], true);
+  const claim = claimSend(state, start + 70_000, false, 'tab');
+  assert.ok(claim);
+  assert.equal(claim.pending.snapshot.server_epoch, 4);
+  assert.equal(claim.pending.snapshot.writer_generation, 4);
+  assert.equal(claim.pending.snapshot.active_from, owner.valid_from);
+  assert.equal(claim.pending.snapshot.active_through, owner.valid_until);
+  assert.equal(claim.pending.snapshot.stats[0].active_ms, 65_000);
+  assert.ok(state.reasons.includes('writer_conflict'));
+  const lost = { ...owner, current: false };
+  assert.equal(reconcileOwnership(state, ownerWriter, lost), true);
+  assert.equal(reconcileOwnership(state, ownerWriter, owner), false);
+  assert.equal(reconcileOwnership(state, ownerWriter, { ...lost, server_epoch: 5 }), false);
+  settleSend(state, claim, { kind: 'retry', reason: 'v3_unconfirmed' }, start + 71_000);
+  const replay = claimSend(state, start + 71_000, false, 'tab');
+  assert.equal(replay.pending.body, claim.pending.body);
+  assert.equal(replay.pending.snapshot.seq, claim.pending.snapshot.seq);
+  const before = structuredClone(state.windows[claim.key].stats);
+  updateLease(state, 'tab', start + 72_000, start, [{ start: start + 70_000, end: start + 71_000, context: theory }], true);
+  assert.deepEqual(state.windows[claim.key].stats, before);
+});
+
+
+test('609-D R2 late queue retains seven days without extending legacy R1 retention', () => {
+  const start = Date.parse('2026-11-27T06:00:00.000Z');
+  const owner = { valid_from: new Date(start).toISOString(), valid_until: new Date(start + 7 * 86_400_000).toISOString(),
+    server_epoch: 4, current: true };
+  const state = ownedPartition(subject, { ...writer, writer_generation: 4 }, owner);
+  updateLease(state, 'tab', start + 60_000, start,
+    [{ start, end: start + 60_000, context: theory }], true);
+  const late = claimSend(state, start + 2 * 86_400_000, false);
+  assert.ok(late);
+  assert.equal(late.pending.snapshot.stats[0].active_ms, 60_000);
+  assert.equal(late.pending.snapshot.active_through, new Date(start + 60_000).toISOString());
+
+  const old = emptyPartition(subject, writer);
+  updateLease(old, 'tab', start + 60_000, start,
+    [{ start, end: start + 60_000, context: theory }], true);
+  assert.equal(claimSend(old, start + 2 * 86_400_000, false), null);
+  assert.ok(old.reasons.includes('expired'));
+
+  claimSend(state, start + 8 * 86_400_000, false);
+  assert.deepEqual(state.windows, {});
+  assert.ok(state.reasons.includes('expired'));
+});
+
+
+test('presence acknowledges only explicit durable 204', async () => {
+  const source = { now: () => ({ wall: Date.parse(contract.clock), mono: 0 }), uuid: () => writer.writer_id, random: () => 1 };
+  const signal = new AbortController().signal;
+  let nextStatus = 200;
+  const received = [];
+  const observe = event => received.push(event);
+  const transport = new WindowTransport(source, subject, async path => {
+    if (path.endsWith('/grant')) return new Response(JSON.stringify({ ...writer, protocol_version: 1, grant: 'synthetic',
+      subject_ref: subject, server_time: contract.clock, expires_at: new Date(source.now().wall + 300_000).toISOString() }));
+    return new Response(nextStatus === 204 ? null : '{}', { status: nextStatus });
+  }, '/presence-204');
+  await transport.authorize(writer, signal);
+  assert.equal(received.length, 0);
+  await assert.rejects(transport.sendPresence('{}', signal, false, observe), error => error.status === 200);
+  nextStatus = 204;
+  assert.equal(await transport.sendPresence('{}', signal, false, observe), null);
+  assert.deepEqual(received.map(({ kind, status }) => [kind, status]), [['presence', 200], ['presence', 204]]);
+  for (const row of received) {
+    assert.deepEqual(Object.keys(row).sort(), ['kind', 'observed_at', 'status']);
+    assert.equal(new Date(row.observed_at).toISOString(), row.observed_at);
+  }
+  assert.equal(await transport.sendPresence('{}', signal, false, () => { throw new Error('diagnostic'); }), null);
+});
+
+test('ownership diagnostics report only the actual HTTP outcome of the probe', async () => {
+  const source = { now: () => ({ wall: Date.parse(contract.clock), mono: 0 }), uuid: () => writer.writer_id, random: () => 1 };
+  const signal = new AbortController().signal;
+  const pgTime = new Date(source.now().wall + 500).toISOString();
+  const grant = { ...writer, protocol_version: 1, grant: 'private-bearer', subject_ref: subject,
+    server_time: contract.clock, expires_at: new Date(source.now().wall + 300_000).toISOString() };
+  let next = { ...grant, ownership_ready: true, ownership_server_time: pgTime };
+  let status = 200;
+  const sentModes = [], received = [];
+  const transport = new WindowTransport(source, subject, async (_path, init) => {
+    sentModes.push(JSON.parse(init.body).ownership);
+    if (!status) throw new TypeError('connection failed');
+    return new Response(JSON.stringify(next), { status });
+  }, '/observe-probe');
+  const observe = event => received.push(event);
+  await transport.authorize(writer, signal);
+  assert.deepEqual(received, []);
+  assert.equal(await transport.probeOwnership(writer, signal, observe), true);
+  next = { ...grant, ownership_ready: false };
+  assert.equal(await transport.probeOwnership(writer, signal, observe), false);
+  next = { ...grant, ownership_ready: true, ownership_server_time: 'bad-clock' };
+  await assert.rejects(transport.probeOwnership(writer, signal, observe), /ownership clock/);
+  status = 503;
+  await assert.rejects(transport.probeOwnership(writer, signal, observe), error => error.status === 503);
+  status = 0;
+  await assert.rejects(transport.probeOwnership(writer, signal, observe), /connection failed/);
+  assert.deepEqual(sentModes, [undefined, 'probe', 'probe', 'probe', 'probe', 'probe']);
+  for (const row of received) assert.equal(new Date(row.observed_at).toISOString(), row.observed_at);
+  assert.deepEqual(received.map(({ observed_at, ...row }) => row), [
+    { kind: 'ownership_probe', status: 200, ready: true, ownership_server_time: pgTime },
+    { kind: 'ownership_probe', status: 200, ready: false },
+    { kind: 'ownership_probe', status: 200 },
+    { kind: 'ownership_probe', status: 503 },
+  ]);
 });

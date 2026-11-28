@@ -116,6 +116,28 @@ test("accepts canonical backend report fixtures without treating unknown coverag
 
 const detailRow = {level:"lesson",course_id:"backend",lesson_id:"lesson_42",...v};
 const details = {report,lesson_id:"lesson_42",rows:[detailRow],next_offset:null};
+test("window measurements keep the requested period and use the confirmed cutoff in summary and details", async () => {
+  const original = globalThis.fetch;
+  const current = {...report, effective_from_time: filters.from_time,
+    effective_to_time: "2026-11-16T07:06:43Z", confirmed_as_of: "2026-11-16T07:06:43+00:00", current_slot_partial: true};
+  const useResponse = payload => {
+    let calls = 0;
+    globalThis.fetch = async () => response(++calls === 1 ? grant : payload);
+  };
+  try {
+    useResponse(current);
+    assert.deepEqual(await fetchActivityReport(filters, actor), current);
+    useResponse({...details, report: current});
+    assert.deepEqual((await fetchActivityDetails({...filters, lesson_id: "lesson_42"}, actor)).report, current);
+    useResponse({...current, confirmed_as_of: "2026-11-16T07:06:42Z"});
+    await assert.rejects(fetchActivityReport(filters, actor), {kind: "invalid_response"});
+    useResponse({...current, current_slot_partial: null});
+    await assert.rejects(fetchActivityReport(filters, actor), {kind: "invalid_response"});
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("details issues scoped grant and passes lesson and pagination only to Query", async () => {
   const original=globalThis.fetch;const calls=[];
   globalThis.fetch=async(url,init)=>{calls.push({url:String(url),init});return response(calls.length===1 ? {...grant,target_subject_ref:target} : details);};

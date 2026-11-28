@@ -9,6 +9,7 @@ import ts from "typescript";
 const require = createRequire(import.meta.url);
 const cache = new Map();
 function load(name, react = React) {
+  if (name === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
   if (name === "react") return react;
   if (name.endsWith(".css")) return {};
   if (name === "./CourseStatisticsLessonDetails") assert.fail("Lesson rows must not load the detail view");
@@ -28,6 +29,22 @@ const lesson = {id: "lesson", trackId: "chapter", chapterTitle: chapter.title, b
 const data = {tracksLoaded: true, completedLessons: 1, totalLessons: 2, overallProgress: 50, activeDays: null, currentStreak: null, weeklyActivity: null, weeklyLessonsCompleted: null, courses: [chapter]};
 const snapshot = {courseId: "course", from: "2026-11-01", to: "2026-11-07", quality: "complete", asOf: null, totals: {activeMs: 0, theoryMs: 0, practiceMs: 0}, days: [], lessons: []};
 const render = overrides => renderToStaticMarkup(React.createElement(CourseStatisticsProgress, {data, lessons: [lesson], snapshot, metric: "activeMs", ...overrides}));
+
+test("lifetime outline keeps measured zeroes apart from conditional completion history", () => {
+  const zeros = {activeMs: 0, theoryMs: 0, practiceMs: 0};
+  const progress = {...data, courses: [{...chapter, total: 1, blocks: [
+    {id: "block", title: "Блок", completed: 1, total: 1, lesson_ids: [lesson.id], lessons: [lesson]},
+  ]}]};
+  const html = render({data: progress, snapshot: {...snapshot, lessons: [{lessonId: lesson.id, ...zeros}]},
+    lessonRowsComplete: true,
+    chapterTime: {status: "ready", report: {status: "ok", quality: "complete", effective_from_time: "2026-10-01T21:00:00Z",
+      chapters: [{chapter_id: "chapter", active_ms: 0, theory_ms: 0, practice_ms: 0}]}},
+    completionTime: [{lessonId: lesson.id, activeMs: 7200000, theoryMs: 3600000, practiceMs: 3600000}],
+  });
+  assert.match(html, /<small>Время<\/small><strong>0 мин<\/strong>/);
+  assert.match(html, /<dt>Всего<\/dt><dd>0 мин<\/dd>/);
+  assert.equal((html.match(/Условное время по истории завершений 2 ч/g) ?? []).length, 3);
+});
 
 test("chapter progress uses Core completion independently of measured lesson time", () => {
   const html = render({snapshot: {...snapshot, lessons: [{lessonId: "lesson", activeMs: 0, theoryMs: 0, practiceMs: 0}]}});

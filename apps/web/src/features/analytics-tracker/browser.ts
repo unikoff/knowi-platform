@@ -2,6 +2,8 @@ import type { AnalyticsTracker, Clock, Context } from './tracker';
 
 export type TrackerSignals = Pick<AnalyticsTracker, 'start' | 'stop' | 'setPresence' | 'actionObserved' | 'setContext' | 'tick'> & {
   flush(keepalive?: boolean): void | Promise<void>;
+  courseOpened?(courseId: string, catalogVersion: string): void;
+  clearCoursePresence?(): void;
 };
 
 export const browserClock: Clock = {
@@ -57,4 +59,6 @@ export class BrowserLifecycle {
     this.timer = null; this.each(tracker => tracker.stop());
   }
   setContext(context: Context | null) { this.each(tracker => { tracker.setContext(context); void tracker.flush(); }); }
+  courseOpened(courseId: string, catalogVersion: string) { this.parallel?.courseOpened?.(courseId, catalogVersion); }
+  clearCoursePresence() { this.parallel?.clearCoursePresence?.(); }
 }

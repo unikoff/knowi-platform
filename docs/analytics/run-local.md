@@ -54,12 +54,23 @@ Once the designated PostgreSQL is healthy:
 
 `init` validates the ignored `.local/postgres-connection.json`, creates a
 distinct `analytics_test_<uuid>` DB with separate roles and a random sentinel,
-persists `.local/runtime.json` **before** invoking the explicit migrator and
-verifies the current single Alembic head. Repeated init verifies metadata,
-sentinel, owner and a known revision and reuses the same DB; it never upgrades
-or reseeds an existing DB. Use `upgrade` as a separate explicit action for an
-existing older schema; `start` never performs DDL and refuses an old schema.
-Neither initialization nor revision head means privacy readiness. Metadata includes role
+persists `.local/runtime.json` **before** invoking the explicit migrator at
+the compatible revision `a017`. Repeated `init` verifies metadata, sentinel,
+owner and the existing revision. Use `upgrade` to bring an older database to
+`a017`. A database already on `a018` keeps that revision. The separate
+retirement procedure for `a018` requires a drained historical checkpoint and
+a verified archive and backup. [CORP-599](CORP-599-retire-legacy.md)
+
+`start` accepts `a017` and `a018` after verifying the complete source and
+image histories. `status` reports the database revision and the observed
+container probes. On `a018`, configure `ANALYTICS_PRIVACY_AUTHORITY_JSON`
+with the isolated synthetic authority reachable from the containers. The
+helper starts the window profile automatically. Set
+`ANALYTICS_ACTIVITY_WINDOWS_ONLY=1` to select that profile on `a017`.
+Privacy readiness requires a verified signed barrier and the applied
+deletion prefix.
+
+Metadata includes role
 passwords and a nonce: retain it in the ignored `.local` directory with restricted
 OS ACLs, do not print, commit, share or mount it in application containers. The
 database password exists in each container environment and local Docker
@@ -74,7 +85,7 @@ If provisioning is interrupted, preserve both metadata and the DB. A
 `provisioning` state may mean roles or a database exist without a recorded name;
 the existing bootstrap cannot identify those from the marker. An interrupted
 `migration_pending` state may be reconciled on repeat only if sentinel, owner,
-recorded target, fingerprinted source history and actual single head all match.
+recorded target, fingerprinted source history and actual revision all match.
 The tool never repeats an uncertain migration automatically. Otherwise stop and manually inspect the designated synthetic
 cluster; do not remove the marker or retry by creating another DB. No automatic
 cleanup or recovery is claimed. A stray `.local/runtime.json.pending` or

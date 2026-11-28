@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 function compile(file, imports = {}) {
   const source = fs.readFileSync(new URL(file, import.meta.url), "utf8");
   const code = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
@@ -10,7 +11,7 @@ function compile(file, imports = {}) {
   return module.exports;
 }
 const model = compile("./course-statistics-model.ts");
-const adapter = compile("./course-statistics-analytics.ts");
+const adapter = compile("./course-statistics-analytics.ts", {"../analytics-reporting/measurement-window": measurementWindow});
 function setup() {
   const states=[], refs=[], effectSlots=[];
   let stateIndex=0, refIndex=0, effectIndex=0;

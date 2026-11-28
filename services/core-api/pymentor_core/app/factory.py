@@ -221,6 +221,9 @@ def create_app(profile=None, *, laboratory=False):
         if not hasattr(app.state, "analytics_grant_signer"):
             raise RuntimeError("Analytics windows gateway requires grant signing")
         app.include_router(analytics_windows_gateway_router)
+        if app.state.analytics_windows_gateway.get("ownership_endpoint") is not None:
+            from pymentor_core.app.analytics_presence_gateway import router as analytics_presence_router
+            app.include_router(analytics_presence_router)
     from pymentor_core.app.analytics_browser_query_gateway import configure as configure_browser_query_gateway
     app.state.analytics_browser_query_gateway = configure_browser_query_gateway(os.environ)
     if app.state.analytics_browser_query_gateway is not None:
@@ -240,6 +243,10 @@ def create_app(profile=None, *, laboratory=False):
     if os.environ.get("PYMENTOR_ANALYTICS_CATALOG_METADATA_ENABLED") == "1":
         from pymentor_core.modules.learning.api.analytics_catalog_router import analytics_catalog_router
         app.include_router(analytics_catalog_router, prefix="/api")
+    window_reports = os.environ.get("PYMENTOR_ANALYTICS_ACTIVITY_WINDOWS_ONLY", "0")
+    if window_reports not in {"0", "1"}:
+        raise ValueError("Invalid Analytics window report mode")
+    app.state.analytics_activity_windows_reports_enabled = window_reports == "1"
     legacy_read_mode = os.environ.get("PYMENTOR_ANALYTICS_LEGACY_READ_MODE", "off")
     if legacy_read_mode not in {"off", "shadow", "analytics"}:
         raise ValueError("Invalid Analytics legacy read mode")

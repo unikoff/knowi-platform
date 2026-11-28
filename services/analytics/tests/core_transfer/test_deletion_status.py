@@ -26,12 +26,17 @@ class Result:
 
 
 class Database:
-    def __init__(self, entry):
+    def __init__(self, entry, *, window_reports=False):
+        self.window_reports = window_reports
         self.entry, self.applied, self.remaining, self.phase = entry, 1, False, "complete"
     @asynccontextmanager
     async def transaction(self): yield self
     async def execute(self, statement, args=None):
         sql = str(statement)
+        if self.window_reports:
+            assert "analytics.activity_facts" not in sql and "analytics.activity_projection_" not in sql
+        if "to_regclass('analytics.core_activity_facts')" in sql: return Result((True, True, True, True))
+        if "analytics.student_activity_v3_subject_pending" in sql: return Result(self.remaining)
         if "SELECT seq FROM analytics.privacy_receipts" in sql: return Result(1)
         if "pg_attribute" in sql: return Result((True, True, True))
         if "to_regclass('analytics.core_snapshot_proofs')" in sql: return Result((False, False, False, False))
@@ -70,15 +75,17 @@ def signed_client(entry):
     return client
 
 
-def test_verified_signed_page_requires_applied_prefix_and_empty_purge():
+@pytest.mark.parametrize("window_reports", [False, True])
+def test_verified_signed_page_requires_applied_prefix_and_empty_purge(window_reports):
     from pymentor_analytics.contracts.privacy_control_v1 import JournalEntry
     control = DeletionFence(schema_version=2, kind="deletion_fence", control_id=uuid4(), subject_ref=uuid4(),
                             epoch=1, occurred_at=datetime.now(timezone.utc))
     entry = JournalEntry(seq=1, producer="core", control=control, received_at=datetime.now(timezone.utc),
                          payload_hash=deletion_hash("core", control))
     async def scenario():
-        db = Database(entry)
-        status = CheckedDeletionStatus(db, signed_client(entry), producer_by_namespace={"server-core": "core"})
+        db = Database(entry, window_reports=window_reports)
+        status = CheckedDeletionStatus(db, signed_client(entry), producer_by_namespace={"server-core": "core"},
+                                       window_reports=window_reports)
         async def check(epoch=1, subject=None):
             return await status.status("server-core", control.control_id, subject or control.subject_ref, epoch,
                                        deadline=time.monotonic() + 2)

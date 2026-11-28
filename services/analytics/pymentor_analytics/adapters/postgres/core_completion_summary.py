@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
+from pymentor_analytics.adapters.postgres.core_transfer import CORE_FACTS, LEGACY_FACTS, require_core_report_source
 from pymentor_analytics.contracts.locking_v1 import subject_lock_key
 from pymentor_analytics.modules.collector.ports import IntakeUnavailable
 
@@ -16,7 +17,7 @@ MAX_FACTS = 100000
 
 
 async def read_completion_summary(store, namespace, roster, actor, now, *, deadline, course_id=None,
-                                  dashboard_subjects=None, monthly_window=None):
+                                  dashboard_subjects=None, monthly_window=None, window_reports=False):
     """Aggregate a non-admin student roster; callers recheck authorization afterward.
 
     Roster maps lifecycle UUIDs to exact source revisions. The actor is excluded.
@@ -46,9 +47,12 @@ async def read_completion_summary(store, namespace, roster, actor, now, *, deadl
     subjects = sorted(dashboard_subjects, key=lambda value: value.int)
     covered = sorted(roster, key=lambda value: value.int) if course_id is not None else subjects
     identities = set(covered) | {actor}
+    facts = CORE_FACTS if window_reports else LEGACY_FACTS
     monthly_count = None
     async with asyncio.timeout(remaining):
         async with store.database.transaction() as session:
+            if window_reports:
+                await require_core_report_source(session)
             for key in sorted({subject_lock_key(subject) for subject in identities}):
                 await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
             deleted = (await session.execute(text("""SELECT EXISTS(SELECT 1 FROM analytics.subject_fences
@@ -57,9 +61,9 @@ async def read_completion_summary(store, namespace, roster, actor, now, *, deadl
             if deleted:
                 raise IntakeUnavailable("trusted roster requires refresh")
             coverage = await store._coverage(session, namespace, covered, roster)
-            rows = (await session.execute(text("""WITH selected AS MATERIALIZED (
+            rows = (await session.execute(text(f"""WITH selected AS MATERIALIZED (
                 SELECT p.subject_ref, (f.accepted_event->'payload'->>'completed_at')::timestamptz AS completed_at
-                FROM analytics.core_transfer_projection p JOIN analytics.activity_facts f
+                FROM analytics.core_transfer_projection p JOIN {facts} f
                   ON f.producer_namespace=p.producer_namespace AND f.event_id=p.event_id AND f.subject_ref=p.subject_ref
                 WHERE p.producer_namespace=:namespace AND p.subject_ref=ANY(CAST(:subjects AS uuid[]))
                   AND f.source_kind='core_transfer_v1' AND f.accepted_event->>'kind'='lesson_progress'
@@ -80,8 +84,8 @@ async def read_completion_summary(store, namespace, roster, actor, now, *, deadl
             })).all()
             if monthly_window is not None:
                 start, end = monthly_window
-                monthly_count = (await session.execute(text("""SELECT count(*) FROM (
-                    SELECT 1 FROM analytics.core_transfer_projection p JOIN analytics.activity_facts f
+                monthly_count = (await session.execute(text(f"""SELECT count(*) FROM (
+                    SELECT 1 FROM analytics.core_transfer_projection p JOIN {facts} f
                       ON f.producer_namespace=p.producer_namespace AND f.event_id=p.event_id AND f.subject_ref=p.subject_ref
                     WHERE p.producer_namespace=:namespace AND p.subject_ref=ANY(CAST(:subjects AS uuid[]))
                       AND f.source_kind='core_transfer_v1' AND f.accepted_event->>'kind'='lesson_progress'

@@ -5,6 +5,7 @@ import {createRequire} from "node:module";
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import ts from "typescript";
+import * as measurementWindow from "../analytics-reporting/measurement-window.ts";
 
 const require=createRequire(import.meta.url);
 function compile(path, imports={}) {
@@ -16,10 +17,12 @@ function compile(path, imports={}) {
 }
 const model=compile("./course-statistics-model.ts");
 const today = "2026-11-19";
+const adapter = compile("./course-statistics-analytics.ts", {"../analytics-reporting/measurement-window": measurementWindow});
 const compileDashboard = react => compile("./CourseStatisticsDashboard.tsx", {
   react,
   "./course-statistics-model":{...model,moscowToday:() => today},
-  "./course-statistics-analytics":compile("./course-statistics-analytics.ts"),
+  "./course-statistics-analytics":adapter,
+  "../analytics-reporting/MeasurementWindowNote":{MeasurementWindowNote:() => null},
   "./CourseStatisticsProgress":{CourseStatisticsProgress:() => null},
   "./course-statistics.css":{},
 }).CourseStatisticsDashboard;
@@ -41,6 +44,17 @@ test("completed lesson history is part of ordinary study time with live activity
   const html = render("ready", snapshot, {data: progress});
   assert.match(html, /Время в курсе<\/span><strong[^>]*>2 ч 2 мин<\/strong>/);
   assert.doesNotMatch(html, /Условное время|Измеренное время|Источник времени/);
+
+  const measurementWindow = {
+    effective_from_time: "2026-11-12T21:00:00Z", effective_to_time: "2026-11-19T07:08:00Z",
+    current_slot_partial: true, confirmed_as_of: "2026-11-19T07:08:00Z",
+  };
+  for (const [totals, expected] of [[time, '2 мин'], [empty.totals, '—'], [{activeMs: 0, theoryMs: 0, practiceMs: 0}, '0 мин']]) {
+    const windowHtml = render("ready", {...snapshot, measurementWindow, totals}, {data: progress});
+    assert.match(windowHtml, new RegExp(`Время в курсе</span><strong[^>]*>${expected}</strong>`));
+    assert.match(windowHtml, /Условное время по истории завершений 2 ч/);
+    assert.doesNotMatch(windowHtml, /2 ч 2 мин/);
+  }
 });
 
 test("disabled time is explained without a retry or fabricated values",() => {
@@ -137,7 +151,8 @@ test("progress reads one complete outline independently of the chart and never f
   const Dashboard = compile("./CourseStatisticsDashboard.tsx", {
     react:{...React,useLayoutEffect:()=>{}},
     "./course-statistics-model":{...model,moscowToday:()=>today},
-    "./course-statistics-analytics":compile("./course-statistics-analytics.ts"),
+    "./course-statistics-analytics":adapter,
+    "../analytics-reporting/MeasurementWindowNote":{MeasurementWindowNote:() => null},
     "./CourseStatisticsProgress":{CourseStatisticsProgress:props=>{progress=props;return null;}},
     "./course-statistics.css":{},
   }).CourseStatisticsDashboard;

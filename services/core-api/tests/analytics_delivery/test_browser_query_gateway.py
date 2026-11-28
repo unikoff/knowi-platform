@@ -75,6 +75,19 @@ def test_routes_match_browser_client():
         assert client.get(gateway.PREFIX).status_code == 404
 
 
+def test_only_calendar_preserves_the_legacy_query_fallback_status(monkeypatch):
+    async def send(*args, **kwargs):
+        return 501, b'{"detail":"Calendar unavailable"}', {}
+
+    monkeypatch.setattr(gateway, "http_request", send)
+    headers = {"Authorization": "Bearer valid"}
+    with TestClient(app_with_gateway()) as client:
+        response = client.post(gateway.PREFIX + "/calendar", json={}, headers=headers)
+        assert response.status_code == 501
+        assert response.headers["cache-control"] == "no-store"
+        assert client.get(gateway.PREFIX, headers=headers).status_code == 503
+
+
 def test_factory_registration_and_openapi_fallback(monkeypatch):
     from pathlib import Path
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

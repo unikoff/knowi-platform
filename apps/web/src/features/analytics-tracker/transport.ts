@@ -14,7 +14,7 @@ const parseUtc = (value: unknown): number => {
 /** UTC anchor from a recent Core grant. Date.now is only a jump detector, not the source of event UTC. */
 export class ServerClock implements Clock {
   private anchor: { mono: number; wall: number; localWall: number; validFor: number } | null = null;
-  constructor(private readonly source: TimeSource) {}
+  constructor(private readonly source: TimeSource, private readonly conservative = false) {}
   uuid() { return this.source.uuid(); }
   random() { return this.source.random(); }
   sample() { return this.source.now(); }
@@ -28,9 +28,9 @@ export class ServerClock implements Clock {
       ? previous.wall + elapsed : -Infinity;
     // Keep a continuous timeline across grants. Core's second precision and RTT jitter
     // would otherwise move adjacent segments apart or make them overlap.
-    const estimate = serverWall + rtt / 2;
+    const estimate = serverWall + (this.conservative ? 0 : rtt / 2);
     if (Number.isFinite(current) && Math.abs(estimate - current) > 5000) { this.anchor = null; return false; }
-    const wall = Number.isFinite(current) ? current : estimate;
+    const wall = Number.isFinite(current) ? (this.conservative ? Math.min(current, estimate) : current) : estimate;
     const validFor = expires - Math.max(estimate, wall) - 1000;
     if (validFor <= 0) { this.anchor = null; return false; }
     this.anchor = { mono: received.mono, wall, localWall: received.wall, validFor };

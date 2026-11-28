@@ -1,11 +1,12 @@
 import { apiRequest } from "../../shared/api/client";
+import type { MeasurementWindow } from "../analytics-reporting/measurement-window";
 import type { ActivitySummaryResponse, ActivityCalendarResponse, ActivityVisitResponse, CalendarMonth, QuotaStatus, StudentSlot } from "../../shared/api/contracts/account";
 
 export function recordActivityVisit(date?: string) {
   return apiRequest<ActivityVisitResponse>("/user/activity/visit", date === undefined ? {} : { activity_date: date });
 }
 
-export type MeasuredActivityResponse = {
+export type MeasuredActivityResponse = Partial<MeasurementWindow> & {
   course_id?: string;
   days: string[];
   current_streak: number | null;

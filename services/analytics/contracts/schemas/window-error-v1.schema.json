@@ -11,7 +11,8 @@
         "rate_limited",
         "capability_off",
         "unavailable",
-        "privacy_unavailable"
+        "privacy_unavailable",
+        "ownership_lost"
       ],
       "title": "Code",
       "type": "string"

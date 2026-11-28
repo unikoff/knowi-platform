@@ -61,7 +61,37 @@ class ActivityDay(ActivityValues):
     date: date
 
 
-class ActivityLifetimeSnapshot(Contract):
+def _omit_unspecified(value):
+    return value is None
+
+
+class ActivityReportPeriod(Contract):
+    effective_from_time: AwareTime | None = Field(
+        default=None, exclude_if=_omit_unspecified, description="Start of the first selected Moscow quarter in UTC.",
+    )
+    effective_to_time: AwareTime | None = Field(
+        default=None, exclude_if=_omit_unspecified, description="Exclusive end of the observed period in UTC.",
+    )
+    current_slot_partial: bool | None = Field(
+        default=None, exclude_if=_omit_unspecified, description="Whether the observed period includes an open quarter.",
+    )
+    confirmed_as_of: AwareTime | None = Field(
+        default=None, exclude_if=_omit_unspecified, description="Confirmation cutoff of the report snapshot in UTC.",
+    )
+
+    @model_validator(mode="after")
+    def window_period(self):
+        values = (self.effective_from_time, self.effective_to_time, self.current_slot_partial, self.confirmed_as_of)
+        if all(value is None for value in values):
+            return self
+        if any(value is None for value in values) or self.effective_to_time < self.effective_from_time:
+            raise ValueError("inconsistent confirmed window period")
+        if self.current_slot_partial and not self.effective_from_time < self.effective_to_time == self.confirmed_as_of:
+            raise ValueError("partial slot must end at the confirmation cutoff")
+        return self
+
+
+class ActivityLifetimeSnapshot(ActivityReportPeriod):
     course_id: Identifier
     status: Literal["ok"] = "ok"
     quality: Literal["complete", "unknown"]
@@ -79,7 +109,7 @@ class TrustedProgress(Contract):
             raise ValueError("progress value and state disagree")
         return self
 
-class ActivityReport(Contract):
+class ActivityReport(ActivityReportPeriod):
     schema_version: Literal[1] = 1
     status: Literal["ok", "no_data", "stale", "unavailable"]
     quality: Literal["complete", "partial", "unknown"]
@@ -177,7 +207,7 @@ class ChapterActivityRow(Contract):
     theory_ms: Count | None
     practice_ms: Count | None
 
-class ChapterActivityReport(Contract):
+class ChapterActivityReport(ActivityReportPeriod):
     course_id: Identifier
     from_time: AwareTime
     to_time: AwareTime

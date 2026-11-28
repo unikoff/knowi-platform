@@ -16,7 +16,7 @@ from pymentor_analytics.contracts.privacy_v1 import PrivacyUnavailable
 from pymentor_analytics.contracts.v2 import AcceptedEvent, canonical_hash
 from pymentor_analytics.contracts.windows_v1 import WindowKey, WindowV2ChangedPort, split_interval
 from pymentor_analytics.contracts.work_v1 import SYNTHETIC_SUBSCRIPTIONS
-from pymentor_analytics.modules.collector.ports import IntakeForbidden, IntakeUnavailable
+from pymentor_analytics.modules.collector.ports import IntakeForbidden, IntakeUnavailable, LegacyIngressClosed
 
 
 class PostgresIntake:
@@ -53,6 +53,16 @@ class PostgresIntake:
                     """), {"subject": record.subject_ref})
                     if fence.scalar_one_or_none() is True:
                         raise IntakeForbidden("subject lifecycle is deleted")
+                    # R1 binaries also run on pre-cut schemas. On the
+                    # expanded schema the grant holds the same shared lock
+                    # as the capture trigger, including for duplicate jobs.
+                    gate_installed = (await session.execute(text("""SELECT
+                        to_regprocedure('analytics.lock_legacy_activity_ingress()')"""))).scalar_one_or_none()
+                    if gate_installed is not None:
+                        gate_open = (await session.execute(text(
+                            "SELECT analytics.lock_legacy_activity_ingress()"))).scalar_one()
+                        if gate_open is not True:
+                            raise LegacyIngressClosed()
                     first, second = event_dedup_lock_key(record.producer_namespace, record.event.event_id)
                     await session.execute(text("SELECT pg_advisory_xact_lock(:first,:second)"),
                                           {"first": first, "second": second})

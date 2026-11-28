@@ -8,6 +8,8 @@ import { acknowledgeReconciliation, ReconciliationRequired } from "../admin/scop
 import { CalendarMonthGrid } from "../../shared/ui/calendar/CalendarMonthGrid";
 import type { CalendarMonth, StudentSlot, QuotaStatus } from "../../shared/api/contracts/account";
 import type { AccountActivityStatus } from "./useAccountSchedule";
+import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
+import type { MeasurementWindow } from "../analytics-reporting/measurement-window";
 
 const MEASUREMENT_STATUS_MESSAGES = {
   disabled: "Данные учебной активности по курсу пока недоступны.",
@@ -26,6 +28,7 @@ export function CalendarPanel({
   calendarMonth,
   activityDays,
   measurementStatus,
+  measurementWindow,
   bookingSlots,
   bookingQuota,
   onMonthChange,
@@ -36,6 +39,7 @@ export function CalendarPanel({
   calendarMonth: CalendarMonth;
   activityDays: Set<string>;
   measurementStatus: AccountActivityStatus;
+  measurementWindow?: Partial<MeasurementWindow> | null;
   bookingSlots: StudentSlot[];
   bookingQuota: QuotaStatus | null;
   onMonthChange: (calendarMonth: CalendarMonth) => void;
@@ -145,6 +149,7 @@ export function CalendarPanel({
       </header>
 
       {measurementMessage && <p role="status">{measurementMessage}</p>}
+      <MeasurementWindowNote report={measurementWindow} />
       {bookingLoading && <p role="status">Загружаем расписание…</p>}
       {bookingError && <p role="alert">Расписание недоступно: {bookingError}</p>}
       {(bookingReady || measurementStatus !== "disabled") && <div className={`account-calendar__layout${bookingReady ? "" : " account-calendar__layout--activity-only"}`}>

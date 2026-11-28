@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from pymentor_core.app.async_request import request_principal, run_request_sql
@@ -50,6 +50,42 @@ class WindowGrantRequest(BaseModel):
     protocol_version: Literal[1]
     writer_id: UUID
     writer_generation: Annotated[int, Field(ge=1, le=(1 << 53) - 1, strict=True)]
+    ownership: Literal["claim", "renew", "probe"] | None = None
+
+
+def utc_milliseconds(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class CollectorOwnershipClock(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    ownership_server_time: AwareDatetime
+
+    @field_serializer("ownership_server_time", when_used="json")
+    def serialize_clock(self, value: datetime) -> str:
+        return utc_milliseconds(value)
+
+
+class CollectorOwnershipProbe(CollectorOwnershipClock):
+    ownership_ready: Literal[True]
+
+
+class CollectorWindowOwnership(CollectorOwnershipClock):
+    writer_id: UUID
+    writer_generation: Annotated[int, Field(ge=1, le=(1 << 53) - 1, strict=True)]
+    valid_from: AwareDatetime
+    valid_until: AwareDatetime
+    current: bool
+
+    @field_serializer("valid_from", "valid_until", when_used="json")
+    def serialize_bound(self, value: datetime) -> str:
+        return utc_milliseconds(value)
+
+    @model_validator(mode="after")
+    def valid_bounds(self):
+        if self.valid_until - self.valid_from != timedelta(days=7):
+            raise ValueError("invalid window ownership bounds")
+        return self
 
 
 class ToolScope(BaseModel):
@@ -185,24 +221,48 @@ def enabled_scope(policy: WindowPolicy, subject: str) -> Scope:
 def issue(signer, principal, scope, request: WindowGrantRequest):
     instant = int(time.time())
     expiry = instant + MAX_GRANT_SECONDS
+    identity = request.model_dump(mode="json", exclude={"ownership"})
     claims = {
-        **request.model_dump(mode="json"), "grant_version": 1,
+        **identity, "grant_version": 1,
         "iss": signer.issuer, "aud": AUDIENCE, "sub": principal.account_ref,
         "iat": instant, "nbf": instant, "exp": expiry, "scope": "windows:collect",
         **scope.model_dump(mode="json"),
     }
     token = signer.window_token(claims)
     return {
-        **request.model_dump(mode="json"), "grant": token, "subject_ref": principal.account_ref,
+        **identity, "grant": token, "subject_ref": principal.account_ref,
         "server_time": window_clock().isoformat(), "expires_at": datetime.fromtimestamp(expiry, timezone.utc).isoformat(),
     }
+
+
+def activity_context_permission(course, lesson, tool, principal, courses, tools, catalogs, *, load_lessons):
+    if course is not None and course not in courses:
+        return "course_forbidden"
+    if lesson is None:
+        if tool is not None and (tool, course) not in tools:
+            return "tool_forbidden"
+        return None
+    if course is None:
+        return None
+    if course not in catalogs:
+        try:
+            catalogs[course] = {entry["id"]: entry for entry in load_lessons(course)}
+        except (OSError, ValueError, LookupError, TypeError):
+            raise WindowHTTPError(503, "unavailable", "Course access unavailable") from None
+    entry = catalogs[course].get(lesson)
+    if entry is None or not get_lesson_access(entry, principal)[0]:
+        return "course_forbidden"
+    return None
 
 
 def batch_permissions(raw: bytes, principal, scope, claims, *, load_lessons):
     """Core attests exactly this body and validates each snapshot as a unit."""
     try:
         parsed = decode_json(raw)
-        if not isinstance(parsed, dict) or set(parsed) != {"protocol_version", "windows"}:
+        if not isinstance(parsed, dict):
+            raise ValueError
+        fields = {"protocol_version", "windows"}
+        if set(parsed) != (fields | {"receipt_only"} if parsed.get("receipt_only") is True else fields):
             raise ValueError
         if type(parsed["protocol_version"]) is not int or parsed["protocol_version"] != 1:
             raise WindowHTTPError(400, "unsupported_version", "Window protocol unsupported")
@@ -228,24 +288,10 @@ def batch_permissions(raw: bytes, principal, scope, claims, *, load_lessons):
             if (any(value is not None and not isinstance(value, str) for value in (course, lesson, tool))
                     or tool is None):
                 continue
-            if course is not None and course not in courses:
-                code = "course_forbidden"
-                break
-            if lesson is None:
-                if (tool, course) not in tools:
-                    code = "tool_forbidden"
-                    break
-                continue
-            if course is None:
-                continue
-            if course not in catalogs:
-                try:
-                    catalogs[course] = {entry["id"]: entry for entry in load_lessons(course)}
-                except (OSError, ValueError, LookupError, TypeError):
-                    raise WindowHTTPError(503, "unavailable", "Course access unavailable") from None
-            entry = catalogs[course].get(lesson)
-            if entry is None or not get_lesson_access(entry, principal)[0]:
-                code = "course_forbidden"
+            code = activity_context_permission(
+                course, lesson, tool, principal, courses, tools, catalogs, load_lessons=load_lessons,
+            )
+            if code:
                 break
         output.append(code)
     return output

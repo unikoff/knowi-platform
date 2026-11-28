@@ -241,3 +241,152 @@ def test_signed_intake_delete_and_old_snapshot_cannot_open_before_current_journa
             asyncio.run(scenario())
     finally:
         for name, sentinel, _ in reversed(targets): cleanup(data, name, sentinel)
+
+
+def test_a017_privacy_replay_and_receipt_worker_under_runtime_roles(tmp_path):
+    """Simulate the retired phase by revoking raw access on an isolated a017 target."""
+    if os.environ.get("ANALYTICS_RUN_R2_PRIVACY_INTEGRATION") != "1":
+        pytest.skip("explicit R2 signed privacy integration runner required")
+    config_path = os.environ.get("ANALYTICS_STUDENT_WINDOWS_PG_CONFIG", ROOT / ".local/postgres-connection.json")
+    data = config(Path(config_path))
+    name, sentinel, urls = create(data, revision="a017")
+    try:
+        upgrade(Settings(database_url=urls["migrate"]), target_revision="a017")
+        with authority_server(tmp_path) as (authority, _, _, producer, command, _):
+            asyncio.run(r2_privacy_scenario(data, name, urls, authority, producer, command))
+    finally:
+        cleanup(data, name, sentinel, revision="a017")
+
+
+async def r2_privacy_scenario(data, name, urls, authority, producer, command):
+    from pymentor_analytics.adapters.postgres.intake import PostgresIntake
+    from pymentor_analytics.adapters.postgres.privacy import PostgresSubjectFence, _CONTROL_LOCK
+    from pymentor_analytics.adapters.postgres.window_receipt_maintenance import PostgresWindowReceiptMaintenance
+    from pymentor_analytics.contracts.v2 import AcceptedEvent, parse_browser_item
+    from pymentor_analytics.modules.collector.ports import LegacyIngressClosed
+
+    class OnePagePrivacyStore(PostgresPrivacyStore):
+        committing = asyncio.Event()
+        release = asyncio.Event()
+        pause_commit = False
+
+        async def apply(self, authority_id, entry, limit):
+            return await super().apply(authority_id, entry, limit=1)
+
+        async def _before_commit(self):
+            if self.pause_commit:
+                self.committing.set()
+                await asyncio.wait_for(self.release.wait(), 4)
+
+    class PausedLegacyIntake(PostgresIntake):
+        committing = asyncio.Event()
+        release = asyncio.Event()
+        pause_commit = True
+
+        async def _before_commit(self):
+            if self.pause_commit:
+                self.committing.set()
+                await asyncio.wait_for(self.release.wait(), 4)
+
+    async def append(subject):
+        deletion = DeletionFence(schema_version=2, kind="deletion_fence", control_id=uuid4(),
+                                 subject_ref=subject, epoch=1, occurred_at=datetime.now(timezone.utc))
+        return await AuthorityClient(authority).append(
+            deletion, producer="synthetic", producer_token=producer_token(producer), command_key=command)
+
+    collector, privacy, query, processor = (database(urls[role])
+                                            for role in ("collector", "privacy", "query", "processor"))
+    store = OnePagePrivacyStore(privacy, windows_only=True)
+    sync = PrivacyRuntime(AuthorityClient(authority), privacy, store=store, windows_only=True)
+    legacy_subject, restored_subject, expired_subject = uuid4(), uuid4(), uuid4()
+    receipts = "analytics.student_activity_window_write_receipts"
+    try:
+        await observe(sync)
+        assert await sync.is_ready() and await store.capabilities_ready()
+        raw = json.loads((ROOT / "contracts/fixtures/browser-batch.json").read_text())["events"][0]
+        now = datetime.now(timezone.utc)
+        raw.update(event_id=str(uuid4()), started_at=now.isoformat(), ended_at=now.isoformat(),
+                   last_action_at=now.isoformat())
+        record = AcceptedEvent(producer_namespace="browser", subject_ref=legacy_subject, source="browser",
+                               event=parse_browser_item(json.dumps(raw).encode()), received_at=now)
+        writer = PausedLegacyIntake(collector)
+        accepted = asyncio.create_task(writer.accept(record, deadline=time.monotonic() + 4))
+        try:
+            await asyncio.wait_for(writer.committing.wait(), 4)
+            with connect(data, name) as admin:
+                assert admin.execute("SELECT pg_try_advisory_xact_lock(280608,1)").fetchone() == (False,)
+        finally:
+            writer.release.set()
+            writer.pause_commit = False
+            assert await accepted == "accepted"
+        assert await writer.accept(record, deadline=time.monotonic() + 4) == "duplicate"
+        with connect(data, name) as admin:
+            assert admin.execute("SELECT count(*) FROM analytics.student_activity_presence").fetchone() == (1,)
+            with admin.transaction():
+                admin.execute("SELECT pg_advisory_xact_lock(280608,1)")
+                admin.execute("UPDATE analytics.window_backfill_gate SET v2_closed=true")
+        with pytest.raises(LegacyIngressClosed):
+            await writer.accept(record, deadline=time.monotonic() + 4)
+        assert (await append(legacy_subject)).seq == 1
+        store.pause_commit = True
+        purged = asyncio.create_task(observe(sync))
+        try:
+            await asyncio.wait_for(store.committing.wait(), 4)
+            with connect(data, name) as admin:
+                assert admin.execute("SELECT pg_try_advisory_xact_lock(%s,%s)", _CONTROL_LOCK).fetchone() == (False,)
+        finally:
+            store.release.set()
+            store.pause_commit = False
+            await purged
+        assert await sync.is_ready()
+        with connect(data, name) as admin:
+            for table in ("activity_facts", "student_activity_presence", "activity_fact_identities"):
+                assert admin.execute(sql.SQL("SELECT count(*) FROM analytics.{}").format(sql.Identifier(table))).fetchone() == (0,)
+            # Simulate the retired phase before the separate migration is
+            # invoked. Hidden dependencies fail with runtime ACLs in this test.
+            with admin.transaction():
+                admin.execute("SELECT pg_advisory_xact_lock(%s,%s)", _CONTROL_LOCK)
+                admin.execute("""CREATE OR REPLACE FUNCTION analytics.student_activity_legacy_privacy_retired()
+                    RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT true $$""")
+                for role in ("privacy", "query"):
+                    admin.execute(sql.SQL("REVOKE ALL ON analytics.activity_facts FROM {}").format(
+                        sql.Identifier(f"{name}_{role}")))
+            for subject, ages in ((restored_subject, [0, 1]), (expired_subject, [12, 13])):
+                for seq, days in enumerate(ages, 1):
+                    admin.execute(f"""INSERT INTO {receipts}
+                        (student_id,activity_date,slot_no,server_epoch,seq,writer_id,writer_generation,payload_hash,revision)
+                        VALUES(%s,current_date-%s,1,1,%s,%s,1,%s,1)""",
+                        (subject, days, seq, uuid4(), "a" * 64))
+        assert await store.capabilities_ready()
+        maintenance = PostgresWindowReceiptMaintenance(processor)
+        assert await maintenance.capabilities_ready()
+        with connect(data, name) as admin, admin.transaction():
+            admin.execute("SELECT pg_advisory_xact_lock(%s,%s)", _CONTROL_LOCK)
+            assert await maintenance.expire_page(1) == 0
+        assert await maintenance.expire_page(1) == 1
+        assert await maintenance.expire_page(1) == 1
+        assert await maintenance.expire_page(1) == 0
+
+        assert (await append(restored_subject)).seq == 2
+        reader = PrivacyRuntime(AuthorityClient(authority), query, windows_only=True)
+        query.transaction_guard = query.transaction_exit_guard = reader.check_in_transaction
+        fence = PostgresSubjectFence(query)
+        assert not await reader.is_ready()
+        await observe(reader)
+        assert not await reader.is_ready()
+        with pytest.raises(PrivacyUnavailable):
+            await fence.permits(restored_subject)
+        await observe(sync)
+        with connect(data, name) as admin:
+            assert admin.execute(f"SELECT count(*) FROM {receipts} WHERE student_id=%s", (restored_subject,)).fetchone() == (1,)
+            assert admin.execute("SELECT applied_through FROM analytics.privacy_state").fetchone() == (1,)
+        await observe(reader)
+        assert not await reader.is_ready()
+        await observe(sync)
+        await observe(reader)
+        assert await reader.is_ready()
+        assert not await fence.permits(restored_subject)
+        assert await fence.permits(uuid4())
+    finally:
+        for db in (collector, privacy, query, processor):
+            await db.close()

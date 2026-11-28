@@ -12,6 +12,7 @@ from pymentor_core.app.async_request import run_request_sql
 from pymentor_core.app.wiring import read_learner_completions
 from pymentor_core.modules.analytics_delivery.grants import authorize_grant
 from pymentor_core.modules.analytics_delivery.source_watermark import capture
+from pymentor_core.modules.analytics_delivery.window_report import WindowReportMetadata
 from pymentor_core.modules.identity.api.sessions import async_current_principal, session_cookie_scheme
 from pymentor_core.modules.identity.activity_policy import MOSCOW_TZ
 from pymentor_core.modules.identity.learner_statistics import LearnerReport, ProjectionReport
@@ -32,7 +33,7 @@ class HistoryResponse(BaseModel):
     days: list[HistoryDay] = Field(max_length=31)
 
 
-class MeasuredCalendarResponse(BaseModel):
+class MeasuredCalendarResponse(WindowReportMetadata):
     model_config = ConfigDict(extra="forbid")
     days: list[date] = Field(max_length=31)
     current_streak: int | None = Field(ge=0, le=31, strict=True)
@@ -93,7 +94,8 @@ def _unavailable():
     return HTTPException(503, "Learner Analytics unavailable", headers={"Cache-Control": "no-store"})
 
 
-@router.get("/analytics/statistics", response_model=LearnerReport, responses={401: {}, 403: {}, 503: {}})
+@router.get("/analytics/statistics", response_model=LearnerReport, response_model_exclude_unset=True,
+            responses={401: {}, 403: {}, 503: {}})
 async def statistics(
     request: Request, response: Response,
     days: int = Query(ge=7, le=30, json_schema_extra={"enum": [7, 30]}),
@@ -124,6 +126,8 @@ async def statistics(
         if (projection.from_time != start or projection.to_time != now
                 or any(not start_day <= row.date <= today for row in projection.daily)):
             raise LearnerReadUnavailable()
+        window_period = projection.validated_window_metadata(start, now, required=getattr(
+            request.app.state, "analytics_activity_windows_reports_enabled", False))
         history_days = set()
         try:
             history_value = await _read(request, "history", {"start": start_day.isoformat(), "end": today.isoformat()})
@@ -159,7 +163,7 @@ async def statistics(
                 "theory_seconds": seconds(row.theory_ms) if row else None,
                 "practice_seconds": seconds(row.practice_ms) if row else None})
         totals = projection.totals
-        result = LearnerReport.model_validate({"schema_version": 1, "source": "analytics", "as_of": now,
+        result = LearnerReport.model_validate({"schema_version": 1, "source": "analytics", "as_of": now, **window_period,
             "period": {"days": days, "start": start_day, "end": today, "timezone": "Europe/Moscow"},
             "scope": {"course_id": course_id, "activity": "platform"},
             "coverage": {"visits": "partial", "time": "partial" if totals.active_ms else "unavailable", "progress": "core"},
@@ -209,7 +213,13 @@ async def measured(
         result = MeasuredCalendarResponse.model_validate(value)
         if result.course_id != course_id or ("course_id" in value) != (course_id is not None):
             raise LearnerReadUnavailable()
-        _validate_days(result.days, date(year, month, 1), date(year, month, monthrange(year, month)[1]))
+        first = date(year, month, 1)
+        last = date(year, month, monthrange(year, month)[1])
+        _validate_days(result.days, first, last)
+        start = datetime.combine(first, time.min, MOSCOW_TZ)
+        stop = datetime.combine(last + timedelta(days=1), time.min, MOSCOW_TZ)
+        result.validated_window_metadata(start, stop, required=getattr(
+            request.app.state, "analytics_activity_windows_reports_enabled", False))
         if (result.current_streak == 0 and result.coverage != "complete"
                 or result.streak_is_lower_bound and not result.current_streak
                 or result.current_streak and result.coverage != "complete" and not result.streak_is_lower_bound):

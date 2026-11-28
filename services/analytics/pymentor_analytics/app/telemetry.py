@@ -11,7 +11,7 @@ from pymentor_analytics.contracts.work_v1 import SYNTHETIC_SUBSCRIPTIONS
 OUTCOMES = ("accepted", "duplicate", "conflict", "rejected", "pending")
 WINDOW_OUTCOMES = ("committed", "duplicate", "stale", "conflict", "rejected", "pending")
 WINDOW_HTTP_STATUSES = (200, 400, 401, 403, 404, 413, 429, 503)
-REQUESTS = ("ok", "invalid", "unauthorized", "forbidden", "overloaded", "unavailable", "server_error", "other")
+REQUESTS = ("ok", "invalid", "unauthorized", "forbidden", "closed", "overloaded", "unavailable", "server_error", "other")
 MAX_ACK_BYTES = 64 * 1024
 
 
@@ -31,12 +31,14 @@ def resident_memory_bytes():
 
 
 class Telemetry:
-    def __init__(self):
+    def __init__(self, *, legacy_intake_closed=False):
         self.started = time.monotonic()
         self._lock = Lock()
         self.events = dict.fromkeys(OUTCOMES, 0)
         self.requests = dict.fromkeys(REQUESTS, 0)
         self.instrumentation_errors = 0
+        self.legacy_intake_closed = legacy_intake_closed
+        self.legacy_write_requests_inflight = 0
         self.windows_outcomes = dict.fromkeys(WINDOW_OUTCOMES, 0)
         self.windows_requests = dict.fromkeys(WINDOW_HTTP_STATUSES, 0)
         self.windows_ack_seconds = 0.0
@@ -45,7 +47,7 @@ class Telemetry:
 
     def response(self, status, body):
         request = {200: "ok", 400: "invalid", 401: "unauthorized", 403: "forbidden", 413: "invalid",
-                   422: "invalid", 429: "overloaded", 503: "unavailable", 500: "server_error"}.get(status, "other")
+                   410: "closed", 422: "invalid", 429: "overloaded", 503: "unavailable", 500: "server_error"}.get(status, "other")
         with self._lock:
             self.requests[request] += 1
             if status != 200:
@@ -62,6 +64,14 @@ class Telemetry:
                     self.events[key] += counts[key]
             except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
                 self.instrumentation_errors += 1
+
+    def legacy_write_request_started(self):
+        with self._lock:
+            self.legacy_write_requests_inflight += 1
+
+    def legacy_write_request_finished(self):
+        with self._lock:
+            self.legacy_write_requests_inflight -= 1
 
     def window_response(self, status, elapsed, body):
         with self._lock:
@@ -99,6 +109,8 @@ class Telemetry:
                 lines.extend(f'analytics_collector_ack_events_total{{outcome="{key}"}} {self.events[key]}' for key in OUTCOMES)
                 lines.extend(f'analytics_collector_requests_total{{outcome="{key}"}} {self.requests[key]}' for key in REQUESTS)
                 lines.append(f"analytics_instrumentation_errors_total {self.instrumentation_errors}")
+                lines.append(f"analytics_legacy_ingress_closed {int(self.legacy_intake_closed)}")
+                lines.append(f"analytics_legacy_write_requests_inflight {self.legacy_write_requests_inflight}")
                 lines.extend(f'analytics_windows_ack_items_total{{outcome="{key}"}} {self.windows_outcomes[key]}'
                              for key in WINDOW_OUTCOMES)
                 lines.extend(f'analytics_windows_http_requests_total{{status="{key}"}} {self.windows_requests[key]}'
@@ -168,4 +180,10 @@ class IntakeTelemetryMiddleware:
                 if not message.get("more_body", False):
                     self.telemetry.response(status, bytes(body))
             await send(message)
-        await self.app(scope, receive, capture)
+        if self.telemetry.legacy_intake_closed:
+            return await self.app(scope, receive, capture)
+        self.telemetry.legacy_write_request_started()
+        try:
+            await self.app(scope, receive, capture)
+        finally:
+            self.telemetry.legacy_write_request_finished()
