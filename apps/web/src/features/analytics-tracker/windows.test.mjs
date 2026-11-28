@@ -416,3 +416,64 @@ test('operator witness requires accepted exact settled ACK and contains only mat
   assert.equal(messages[0].includes('stats":'), false);
   await emitWindowAckWitness('?corp598_witness=1', subject, outcome, true, () => { throw new Error('log failure'); });
 });
+
+
+test('opt-in receipt keeps ordered bounded ACKs and clears on stop', async () => {
+  const delayed = [];
+  const { createWindowReceipt } = load('./windows-receipt.ts', { './windows': {
+    ...windows, sha256: value => value.startsWith('CORP-598/receipt/v2/')
+      ? new Promise((resolve, reject) => delayed.push({ resolve, reject })) : windows.sha256(value),
+  } });
+  class Element {
+    constructor() { this.children = []; this.style = {}; this.textContent = ''; this.removed = false; }
+    setAttribute() {}
+    append(...children) { this.children.push(...children); }
+    remove() { this.removed = true; }
+  }
+  const body = new Element();
+  const win = { location: { search: '' }, document: { body, createElement: () => new Element() } };
+  assert.equal(createWindowReceipt(win), undefined);
+  assert.equal(body.children.length, 0);
+  win.location.search = '?corp598_witness=1';
+  const receipt = createWindowReceipt(win);
+  const panel = body.children[0], content = panel.children[1];
+  const read = () => JSON.parse(content.textContent);
+  const fixture = contract.cases['602-Е'], snapshot = fixture.offline_body.windows[0];
+  const digest = await snapshotHash(snapshot);
+  const accepted = checkWindowAck({ protocol_version: 1, items: [fixture.correct_ack] }, snapshot, digest);
+  const pending = checkWindowAck({ protocol_version: 1, items: [fixture.pending_ack] }, snapshot, digest);
+  await receipt.show(pending, subject);
+  assert.equal(read().last_ordinal, 0);
+  const first = receipt.show(accepted, subject);
+  const second = receipt.show(accepted, subject);
+  while (delayed.length < 2) await new Promise(resolve => setImmediate(resolve));
+  delayed[1].resolve('newer');
+  await second;
+  delayed[0].resolve('older');
+  await first;
+  assert.deepEqual(read().records.map(row => [row.ordinal, row.commitment, row.commitment_status]),
+    [[1, 'older', 'ready'], [2, 'newer', 'ready']]);
+  const failed = receipt.show(accepted, subject);
+  while (delayed.length < 3) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(read().records[2].commitment_status, 'pending');
+  delayed[2].reject(new Error('digest unavailable'));
+  await failed;
+  assert.equal(read().records[2].commitment_status, 'error');
+  assert.equal(read().records[2].commitment, null);
+  const outstanding = receipt.show(accepted, subject);
+  while (delayed.length < 4) await new Promise(resolve => setImmediate(resolve));
+  receipt.close();
+  delayed[3].resolve('after-stop');
+  await outstanding;
+  assert.equal(panel.removed, true);
+  assert.equal(content.textContent, '');
+
+  const secondReceipt = createWindowReceipt(win);
+  for (let index = 0; index < 33; index++) void secondReceipt.show(accepted, subject);
+  assert.equal(JSON.parse(body.children.at(-1).children[1].textContent).evicted, 1);
+  const log = JSON.parse(body.children.at(-1).children[1].textContent);
+  assert.equal(log.last_ordinal, 33);
+  assert.equal(log.records.length, 32);
+  assert.equal(log.records[0].ordinal, 2);
+  secondReceipt.close();
+});

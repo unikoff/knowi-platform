@@ -208,6 +208,47 @@ try {
     assert.equal(witness.line.includes(source.writer_id), false);
     assert.equal(witness.line.includes('synthetic-window-grant'), false);
   }
+  assert.equal(await pages[0].locator('details[aria-label="Техническая квитанция активности"]').count(), 0);
+  const receiptTab = witnesses.at(-1).tab;
+  const receiptPage = pages[receiptTab - 1];
+  const panel = receiptPage.locator('details[aria-label="Техническая квитанция активности"]');
+  const readLog = () => panel.locator('pre').textContent().then(JSON.parse);
+  const receiptLog = await until(readLog, value => value.records.length && value.records.every(row => row.commitment && row.commitment_status === 'ready'));
+  assert.equal(receiptLog.schema, 'corp598-ui-log-v2');
+  assert.equal(receiptLog.evicted, 0);
+  assert.equal(receiptLog.last_ordinal, receiptLog.records.length);
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  for (const record of receiptLog.records) {
+    const source = batches.map(batch => batch.response.body.items[0]).find(item =>
+      item.activity_date === record.activity_date && item.slot_no === record.slot_no && item.seq === record.seq &&
+      item.server_epoch === record.server_epoch && item.writer_generation === record.writer_generation &&
+      item.confirmed.revision === record.revision && item.status === record.status && item.code === record.code);
+    assert.ok(source);
+    const commitment = { activity_date: source.activity_date, client_final: source.confirmed.client_final,
+      payload_hash: source.confirmed.payload_hash, revision: source.confirmed.revision, seq: source.seq,
+      server_epoch: source.server_epoch, slot_no: source.slot_no, stats_digest: hash(orderedJson(source.confirmed.stats)),
+      subject_digest: hash('CORP-598/607.V/' + subjectRef), total_active_ms: total(source.confirmed.stats),
+      writer_digest: hash('CORP-598/writer/' + source.writer_id), writer_generation: source.writer_generation };
+    assert.equal(record.commitment, hash('CORP-598/receipt/v2/' + orderedJson(commitment)));
+    assert.equal(record.total_active_ms, commitment.total_active_ms);
+  }
+  const panelText = await panel.textContent();
+  assert.equal(panelText.includes(subjectRef), false);
+  assert.equal(panelText.includes(receipts.get(key).writer_id), false);
+  assert.equal(panelText.includes('synthetic-window-grant'), false);
+  await receiptPage.bringToFront();
+  await panel.locator('summary').focus();
+  await receiptPage.keyboard.press('Enter');
+  assert.equal(await panel.evaluate(node => node.open), true);
+  assert.equal(await panel.locator('summary').evaluate(node => document.activeElement === node), true);
+  await receiptPage.setViewportSize({ width: 375, height: 667 });
+  const bounds = await panel.boundingBox();
+  assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 375 && bounds.y >= 0 && bounds.y + bounds.height <= 667);
+  await receiptPage.clock.resume();
+  await panel.locator('summary').click();
+  assert.equal(await panel.evaluate(node => node.open), false);
+  await receiptPage.locator('#stop').evaluate(button => button.click());
+  await until(() => panel.count(), count => count === 0);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({
     browser: browser.version(), playwright: playwrightVersion, fixture: fixture.href, profiles: 1, tabs: 5,

@@ -3,6 +3,7 @@ import type { Clock, Context } from './tracker';
 import { WindowOutbox, WindowStorageError, claimSend, emptyPartition, noteLoss, settleSend, updateLease, type Partition, type SendClaim } from './windows-outbox';
 import { WindowAccountChanged, WindowHttpError, WindowTransport } from './windows-transport';
 import { emitWindowAckWitness } from './windows-witness';
+import { createWindowReceipt } from './windows-receipt';
 import {
   HEARTBEAT, IDLE_LIMIT, LEASE_DURATION, MAX_ATTEMPTS, MAX_CLOCK_GAP, WINDOWS_AUTH_BOUNDARY, backoff, checkWindowAck,
   mapWindowContext, snapshotHash, type AckOutcome, type CoverageReason, type Span, type WindowContext, type Writer,
@@ -47,6 +48,7 @@ export class WindowTracker {
   private writes = Promise.resolve();
   private grantFailures = 0;
   private grantRetryAt = 0;
+  private receipt?: ReturnType<typeof createWindowReceipt>;
 
   constructor(private readonly options: WindowTrackerOptions) {
     this.browser = options.win ?? window;
@@ -60,6 +62,7 @@ export class WindowTracker {
     if (this.running || !uuid.test(this.subject)) return;
     if (this.transport.unsupportedCapability) { this.loss('unsupported'); return; }
     this.running = true;
+    try { this.receipt = createWindowReceipt(this.browser); } catch { /* Optional diagnostics. */ }
     this.browser.addEventListener(WINDOWS_AUTH_BOUNDARY, this.invalidate);
     this.unsubscribe = listenForAuthRefresh(onFocus => { if (!onFocus) this.invalidate(); });
     try {
@@ -77,6 +80,8 @@ export class WindowTracker {
     this.persist();
     this.running = false;
     this.signal.abort();
+    this.receipt?.close();
+    this.receipt = undefined;
     this.browser.removeEventListener(WINDOWS_AUTH_BOUNDARY, this.invalidate);
     this.unsubscribe?.();
     this.channel?.close();
@@ -359,6 +364,7 @@ export class WindowTracker {
       return accepted;
     }).catch(() => { this.storageUnavailable(); return false; });
     if (settled && !this.signal.signal.aborted) {
+      void this.receipt?.show(outcome, this.subject).catch(() => { /* Optional diagnostics. */ });
       void emitWindowAckWitness(this.browser.location.search, this.subject, outcome, true,
         line => { if (!this.signal.signal.aborted) this.browser.console.info(line); });
     }
