@@ -8,6 +8,7 @@ import shutil
 import stat
 import uuid
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('release_plan', Path(__file__).with_name('release_plan.py'))
 rp = importlib.util.module_from_spec(spec)
@@ -82,6 +83,10 @@ class ReleasePlanTests(unittest.TestCase):
         self.assertEqual(result['build'], ['frontend', 'analytics'])
         self.assertTrue(result['analytics_checks'])
         self.assertTrue(result['analytics_rehearsal'])
+        self.assertEqual(result['base_sha'], self.source)
+        planned_paths = {reason['path'] for group in result['groups'] for reason in group['reasons']}
+        self.assertIn('services/analytics/pymentor_analytics/app.py', planned_paths)
+        self.assertIn('apps/web/src/index.ts', planned_paths)
 
     def test_shared_course_backend_exercises_analytics_contracts(self):
         self.write('courses/shared/backend/catalog.py', 'shared')
@@ -242,6 +247,132 @@ class ReleasePlanTests(unittest.TestCase):
             self.assertTrue(result['core_checks'])
             self.assertTrue(result['web_checks'])
             self.assertTrue(result['runner_checks'])
+
+
+    def test_manifest_scope_requires_only_manifest_body_change(self):
+        path = 'services/runner-pool/pool_manager.py'
+        self.write(path, "import os\ndef manifest(x):\n    return {'spec': {'backoffLimit': 0}}\ndef other():\n    return 1\n")
+        self.commit('runner baseline')
+        base = self.sha()
+        self.write(path, "import os\ndef manifest(x):\n    return {'spec': {'backoffLimit': 1}}\ndef other():\n    return 1\n")
+        self.commit('manifest body')
+        self.assertTrue(rp.only_manifest_body_changed(base, self.sha()))
+        manifest = self.sha()
+        self.write(path, "import os\ndef manifest(x):\n    return {'spec': {'backoffLimit': False}}\ndef other():\n    return 1\n")
+        self.commit('manifest type change')
+        self.assertFalse(rp.only_manifest_body_changed(base, self.sha()))
+        self.write(path, "import os\ndef manifest(x):\n    return {'spec': {'backoffLimit': 1}}\ndef other():\n    return 2\n")
+        self.commit('other body')
+        self.assertFalse(rp.only_manifest_body_changed(manifest, self.sha()))
+        self.write(path, "import sys\ndef manifest(x):\n    return {'spec': {'backoffLimit': 2}}\ndef other():\n    return 2\n")
+        self.commit('import and body')
+        self.assertFalse(rp.only_manifest_body_changed(manifest, self.sha()))
+        self.assertFalse(rp.only_manifest_body_changed(self.source, self.sha()))
+        self.write(path, "import os\ndef manifest(x):\n    return {'spec': {'backoffLimit': dangerous()}}\ndef other():\n    return 1\n")
+        self.commit('executable expression in manifest')
+        self.assertFalse(rp.only_manifest_body_changed(base, self.sha()))
+        self.write(path, 'def manifest(:\n')
+        self.commit('bad syntax')
+        self.assertFalse(rp.only_manifest_body_changed(manifest, self.sha()))
+
+
+    def test_group_plan_unions_exact_runner_and_analytics_and_finds_new_tests(self):
+        path = 'services/runner-pool/pool_manager.py'
+        self.write(path, "def manifest(x):\n    return {'spec': {'backoffLimit': 0}}\n")
+        self.commit('baseline manager')
+        base = self.sha()
+        self.write(path, "def manifest(x):\n    return {'spec': {'backoffLimit': 1}}\n")
+        self.commit('manifest literal')
+        runner = rp.plan('pr', self.sha(), base_ref=base)
+        self.assertEqual(runner['schema_version'], '1')
+        self.assertEqual(runner['mode'], 'selected')
+        self.assertEqual(runner['base_sha'], base)
+        self.assertEqual([(g['service'], g['group_id'], g['selector']) for g in runner['groups']],
+                         [('runner', 'runner.manifest', {'type': 'ids', 'values': [rp.RUNNER_MANIFEST_ID]})])
+        self.write('services/analytics/pymentor_analytics/app/telemetry.py', 'telemetry')
+        self.commit('instrumentation')
+        combined = rp.plan('pr', self.sha(), base_ref=base)
+        self.assertEqual([(g['service'], g['group_id']) for g in combined['groups']],
+                         [('analytics', 'analytics.broad'), ('runner', 'runner.manifest')])
+        self.write('services/runner-pool/tests/test_new.py', 'new test')
+        self.commit('new test')
+        expanded = rp.plan('pr', self.sha(), base_ref=base)
+        runner_group = next(g for g in expanded['groups'] if g['service'] == 'runner')
+        self.assertEqual(runner_group['group_id'], 'runner.broad')
+        self.assertEqual(runner_group['selector'], {'type': 'discovery', 'values': ['legacy.runner.release']})
+        self.assertEqual({r['path'] for r in runner_group['reasons']}, {path, 'services/runner-pool/tests/test_new.py'})
+
+    def test_group_plan_docs_unknown_and_missing_base(self):
+        self.write('docs/example.md', 'docs')
+        self.commit('docs')
+        docs = rp.plan('pr', self.sha(), base_ref=self.published)
+        self.assertEqual(docs['groups'], [])
+        self.assertTrue(docs['empty_reason'])
+        self.assertEqual(docs['mode'], 'selected')
+        missing = rp.plan('pr', self.sha(), base_ref='missing')
+        self.assertEqual(missing['mode'], 'full')
+        self.assertIsNone(missing['base_sha'])
+        self.assertTrue(missing['base_unavailable_reason'])
+        self.assertEqual({g['service'] for g in missing['groups']}, set(rp.SERVICE_CHECKS))
+        self.assertEqual({g['group_id'] for g in missing['groups'] if 'rehearsal' in g['group_id']},
+                         {'core.rehearsal', 'analytics.rehearsal'})
+        self.write('other/unknown.py', 'unknown')
+        self.commit('unknown')
+        unknown = rp.plan('pr', self.sha(), base_ref=self.published)
+        self.assertEqual(unknown['mode'], 'full')
+        self.assertEqual(unknown['base_sha'], self.published)
+        self.assertTrue(all(any(r['path'] == 'other/unknown.py' for r in g['reasons']) for g in unknown['groups']))
+
+    def test_group_plan_move_records_both_paths(self):
+        old = Path('services/analytics/pymentor_analytics/contracts/example.py')
+        self.write(old, 'shared contract')
+        self.commit('contract')
+        base = self.sha()
+        new = Path('apps/web/src/shared/ui/example.py')
+        new.parent.mkdir(parents=True)
+        old.rename(new)
+        self.commit('move')
+        result = rp.plan('pr', self.sha(), base_ref=base)
+        web = next(g for g in result['groups'] if g['group_id'] == 'web.broad')
+        self.assertEqual({r['path'] for r in web['reasons']}, {old.as_posix(), new.as_posix()})
+        self.assertEqual(len({(g['service'], g['group_id']) for g in result['groups']}), len(result['groups']))
+
+
+    def test_cross_service_contract_groups_are_required(self):
+        cases = (
+            ('apps/web/src/shared/api/contracts/account.ts', 'core.account-web-contract'),
+            ('services/analytics/pymentor_analytics/contracts/v2.py', 'analytics.browser-chain-contract'),
+            ('services/runner-pool/pool_service.py', 'runner.core-web-contract'),
+        )
+        for path, expected in cases:
+            with self.subTest(path=path):
+                base = self.sha()
+                self.write(path, 'changed')
+                self.commit(expected)
+                result = rp.plan('pr', self.sha(), base_ref=base)
+                group = next(g for g in result['groups'] if g['group_id'] == expected)
+                self.assertTrue(group['required'])
+                self.assertEqual(group['reasons'], [{'path': path, 'reason': 'cross-service contract changed'}])
+                self.assertEqual(group['expansion']['scope'], 'cross-service')
+
+
+    def test_invalid_candidate_fails_and_git_diff_error_goes_full(self):
+        with self.assertRaisesRegex(ValueError, 'candidate commit cannot be resolved'):
+            rp.plan('pr', 'missing-candidate', base_ref=self.published)
+        original_git = rp.git
+        def failing_diff(*args):
+            if args[0] == 'diff':
+                raise subprocess.CalledProcessError(1, args)
+            return original_git(*args)
+        with mock.patch.object(rp, 'git', side_effect=failing_diff):
+            result = rp.plan('pr', self.published, base_ref=self.source)
+        self.assertEqual(result['mode'], 'full')
+        self.assertIsNone(result['base_sha'])
+        self.assertIn('conservative fallback', result['base_unavailable_reason'])
+        with mock.patch.object(rp, 'ancestor', return_value=False):
+            result = rp.plan('pr', self.published, base_ref=self.source)
+        self.assertEqual(result['mode'], 'full')
+        self.assertIn('not an ancestor', result['base_unavailable_reason'])
 
 
 if __name__ == '__main__':
