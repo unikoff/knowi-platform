@@ -1,14 +1,14 @@
 {
-  "source_sha": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
+  "source_sha": "d6390668961b4b218f0c29de11c9817c28e99644",
   "core_digest": "sha256:feddcb98695e613b33c03d2b565cf976ffb75456d4c56155e260c735ce1a971e",
-  "frontend_digest": "sha256:4a81b668b89efacde36c86ef22f9a2f87399cb568a25caca647b8ceff41bdd6d",
+  "frontend_digest": "sha256:30291a40b98b64a81530def64f9581d1d9d91fceb449b678027a272d5319949c",
   "runner_digest": "sha256:8e9f635dc8bc23ef90428710ad16c3cb9da1919a82b3ebafab5d3533a9bab700",
   "migration_digest": "sha256:d2f4caf66dfe0c441fc56cb0a6feffa68db8557535b68ef90ffb5a884611bccc",
   "analytics_digest": "sha256:05c91be5efcb58f6d51d111158dd7d00f33fa343ee9ec7a9205f57d92d3db71c",
   "image_sources": {
     "core": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
     "core-migrations": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
-    "frontend": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
+    "frontend": "d6390668961b4b218f0c29de11c9817c28e99644",
     "runner-pool": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
     "analytics": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75"
   }
