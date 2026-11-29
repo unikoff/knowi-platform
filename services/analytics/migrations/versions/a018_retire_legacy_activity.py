@@ -160,7 +160,9 @@ def _assert_cut(conn, declared):
         AND NOT EXISTS (SELECT FROM analytics.student_activity_fact_scan_cursor)
         AND NOT EXISTS (
             SELECT FROM analytics.window_backfill_work
-            WHERE result IS NULL OR result NOT IN ('matched','historical','covered_live','empty')
+            WHERE result IS NULL OR (result NOT IN ('matched','historical','covered_live','empty')
+                AND NOT (result='owner_selected_live' AND analytics.owner_selected_live_valid(
+                    student_id,activity_date,slot_no)))
         )
     """), declared).scalar_one()
     if not ready:

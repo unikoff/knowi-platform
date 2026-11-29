@@ -493,6 +493,73 @@ def _backfill():
 
 
 def _publication():
+    # This exceptional result preserves an accepted R1 writer snapshot for an
+    # independently attested owner decision. It is a deliberately narrow,
+    # fail-closed check over the exact cut, window and captured evidence.
+    _private_function("owner_selected_live_valid(uuid,date,smallint)", """
+        CREATE FUNCTION analytics.owner_selected_live_valid(p_student uuid,p_date date,p_slot smallint)
+        RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+          SELECT COALESCE((
+            SELECT g.v2_closed AND r.scan_complete
+              AND r.final_position IS NOT NULL AND r.accepted_position=r.applied_position
+              AND r.final_position<=r.applied_position
+              AND b.result='owner_selected_live' AND NOT b.managed
+              AND b.revision=c.revision AND c.revision=w.revision
+              AND c.phase='verified' AND c.client_final AND c.history_backfill_owned
+              AND c.reconciled_generation=c.source_generation
+              AND cardinality(c.coverage_reasons)=0 AND c.recheck_at IS NULL
+              AND c.writer_id IS NOT NULL AND c.owner_active_from IS NULL
+              AND jsonb_typeof(e.value)='object'
+              AND e.value->'version'='1'::jsonb
+              AND e.value->>'result'='owner_selected_live'
+              AND e.value->>'run_id'=r.run_id::text
+              AND (e.value->>'t0')::timestamptz=r.t0
+              AND e.value->>'snapshot'=r.snapshot
+              AND e.value->'snapshot_position'=to_jsonb(r.snapshot_position)
+              AND e.value->'final_position'=to_jsonb(r.final_position)
+              AND e.value->'revision'=to_jsonb(c.revision)
+              AND e.value->'server_epoch'=to_jsonb(c.server_epoch)
+              AND e.value->'seq'=to_jsonb(c.seq)
+              AND e.value->'source_generation'=to_jsonb(c.source_generation)
+              AND e.value->'change_generation'=to_jsonb(c.change_generation)
+              AND e.value->>'payload_hash'=c.payload_hash
+              AND e.value->>'post_t0_source_sha256'=b.post_t0_source_sha256
+              AND e.value->>'key_sha256'=encode(sha256(convert_to(
+                    '{"activity_date":"' || c.activity_date::text || '","slot_no":' || c.slot_no::text ||
+                    ',"student_id":"' || c.student_id::text || '"}', 'UTF8')), 'hex')
+              AND jsonb_array_length(w.stats)=1
+              AND e.value->'live_total_ms'=(w.stats->0->'active_ms')
+              AND e.value->>'live_stats_sha256'=encode(sha256(convert_to((
+                    SELECT '[' || string_agg('{"active_ms":' || (item->'active_ms')::text ||
+                        ',"course_id":' || (item->'course_id')::text ||
+                        ',"lesson_id":' || (item->'lesson_id')::text ||
+                        ',"tool_id":' || (item->'tool_id')::text || '}', ',' ORDER BY pos) || ']'
+                    FROM jsonb_array_elements(w.stats) WITH ORDINALITY AS stats(item,pos)
+                  ), 'UTF8')), 'hex')
+              AND jsonb_typeof(e.value->'raw_total_ms')='number'
+              AND e.value->>'raw_total_ms' ~ '^(0|[1-9][0-9]{0,5})$'
+              AND (e.value->>'raw_total_ms')::integer <= 900000
+              AND e.value->'delta_ms'=to_jsonb(
+                    (w.stats->0->>'active_ms')::integer - (e.value->>'raw_total_ms')::integer)
+              AND e.value->>'recorded_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+              AND NOT EXISTS (
+                SELECT FROM unnest(ARRAY['key_sha256','case_fingerprint','decision_sha256',
+                  'owner_authorization_evidence_sha256','browser_ack_evidence_sha256','browser_commitment',
+                  'closed_catchup_receipt_sha256','closed_release_sha256','runtime_fence_sha256',
+                  'raw_stats_sha256','live_stats_sha256','post_t0_source_sha256','live_sha256','payload_hash']) AS h(name)
+                WHERE COALESCE(e.value->>h.name,'') !~ '^[0-9a-f]{64}$'
+                  OR e.value->>h.name=repeat('0',64))
+            FROM analytics.window_backfill_work b
+            JOIN analytics.student_activity_window_control c USING(student_id,activity_date,slot_no)
+            JOIN analytics.student_activity_windows w USING(student_id,activity_date,slot_no)
+            CROSS JOIN analytics.window_backfill_run r
+            CROSS JOIN analytics.window_backfill_gate g
+            CROSS JOIN LATERAL (SELECT c.reconciliation_evidence->'owner_selected_live' AS value) e
+            LEFT JOIN analytics.subject_fences f ON f.subject_ref=c.student_id
+            WHERE b.student_id=p_student AND b.activity_date=p_date AND b.slot_no=p_slot
+              AND r.singleton AND g.singleton AND f.deleted IS DISTINCT FROM true
+          ),false)
+        $$""")
     _private_function("stamp_student_activity_report_proof()", """
         CREATE FUNCTION analytics.stamp_student_activity_report_proof()
         RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
@@ -523,7 +590,10 @@ def _publication():
             LEFT JOIN analytics.subject_fences f ON f.subject_ref=c.student_id
             WHERE (NOT c.report_ready OR c.report_revision IS DISTINCT FROM c.revision
                 OR c.report_change_generation IS DISTINCT FROM c.change_generation)
-              AND f.deleted IS DISTINCT FROM true AND b.result IN ('matched','historical','covered_live','empty')
+              AND f.deleted IS DISTINCT FROM true
+              AND (b.result IN ('matched','historical','covered_live','empty')
+                OR (b.result='owner_selected_live' AND analytics.owner_selected_live_valid(
+                    b.student_id,b.activity_date,b.slot_no)))
               AND b.revision IS NOT DISTINCT FROM c.revision
               AND (c.revision IS NULL OR EXISTS (SELECT FROM analytics.student_activity_windows w
                 WHERE (w.student_id,w.activity_date,w.slot_no,w.revision)=(c.student_id,c.activity_date,c.slot_no,c.revision)))
@@ -586,7 +656,9 @@ def _readiness(roles):
               AND r.final_position<=r.applied_position)
              OR EXISTS (SELECT FROM analytics.window_backfill_journal)
              OR EXISTS (SELECT FROM analytics.window_backfill_work
-                  WHERE result IS NULL OR result NOT IN ('matched','historical','covered_live','empty'))
+                  WHERE result IS NULL OR (result NOT IN ('matched','historical','covered_live','empty')
+                    AND NOT (result='owner_selected_live' AND analytics.owner_selected_live_valid(
+                        student_id,activity_date,slot_no))))
           THEN RAISE EXCEPTION 'final legacy window checkpoint is not drained'; END IF;
           IF (SELECT identities_rotated FROM analytics.student_activity_readiness WHERE singleton) IS NOT TRUE
             OR EXISTS (SELECT FROM analytics.verify_student_activity_fact_backfill()

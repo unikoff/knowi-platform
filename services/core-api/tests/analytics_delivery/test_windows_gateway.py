@@ -193,11 +193,18 @@ def test_gateway_passes_retry_after_and_sanitizes_unavailable(runtime, monkeypat
     async def lost(*args, **kwargs):
         return None
 
+    async def temporarily_paused(*args, **kwargs):
+        return 503, b'{"code":"unavailable"}', {"Retry-After": "1"}
+
     with TestClient(app, cookies={"session": "synthetic"}) as client:
         headers = {"Authorization": "Bearer " + credential(client)}
         monkeypatch.setattr(gateway, "http_request", limited)
         response = client.post(gateway.BATCH_PATH, json=body(), headers=headers)
         assert response.status_code == 429 and response.headers["Retry-After"] == "6"
+        monkeypatch.setattr(gateway, "http_request", temporarily_paused)
+        response = client.post(gateway.BATCH_PATH, json=body(), headers=headers)
+        assert response.status_code == 503 and response.json()["code"] == "unavailable"
+        assert response.headers["Retry-After"] == "1"
         monkeypatch.setattr(gateway, "http_request", lost)
         response = client.post(gateway.BATCH_PATH, json=body(), headers=headers)
         assert response.status_code == 503 and response.json()["code"] == "unavailable"

@@ -121,6 +121,59 @@ def post(client, config, body, **kwargs):
     return client.post(PATH, content=raw, headers=headers)
 
 
+def test_closed_cut_temporarily_retries_windows_and_preserves_replay(config, sample):
+    store = MemoryStore()
+    app = runtime(config, store)
+    signer, settings = config
+
+    with TestClient(app) as client:
+        app.state.legacy_intake_closed = True
+        raw, headers = credentials(signer, sample, omit_proof=True)
+        denied = client.post(PATH, content=raw, headers=headers)
+        assert denied.status_code == 401
+        assert denied.json()["code"] == "unauthorized"
+
+        raw, headers = credentials(signer, sample, denials=[])
+        denied = client.post(PATH, content=raw, headers=headers)
+        assert denied.status_code == 401
+        assert denied.json()["code"] == "unauthorized"
+
+        paused = post(client, config, sample)
+        assert paused.status_code == 503
+        assert paused.json()["code"] == "unavailable"
+        assert paused.headers["Retry-After"] == "1"
+        assert store.calls == []
+        assert post(client, config, {**sample, "receipt_only": True}).status_code == 503
+
+        app.state.legacy_intake_closed = False
+        committed = post(client, config, sample)
+        assert committed.status_code == 200
+        assert committed.json()["items"][0]["status"] == "committed"
+
+        app.state.legacy_intake_closed = True
+        app.state.settings = settings.model_copy(update={"windows_authoritative_enabled": True})
+        replay = post(client, config, {**sample, "receipt_only": True})
+        assert replay.status_code == 200
+        assert replay.json()["items"][0]["status"] == "duplicate"
+        assert replay.json()["items"][0]["payload_hash"] == committed.json()["items"][0]["payload_hash"]
+    assert len(store.calls) == 2
+
+
+@pytest.mark.parametrize(("privacy", "allowed", "status", "code"), [
+    (False, True, 503, "privacy_unavailable"),
+    (True, False, 403, "forbidden"),
+])
+def test_closed_cut_retains_privacy_and_lifecycle_denials(config, sample, privacy, allowed, status, code):
+    store = MemoryStore()
+    app = runtime(config, store, privacy=privacy, allowed=allowed)
+    app.state.legacy_intake_closed = True
+    with TestClient(app) as client:
+        response = post(client, config, sample)
+    assert response.status_code == status
+    assert response.json()["code"] == code
+    assert store.calls == []
+
+
 def test_compound_snapshot_round_trip_and_same_receipt(config, sample):
     store = MemoryStore()
     app = runtime(config, store)

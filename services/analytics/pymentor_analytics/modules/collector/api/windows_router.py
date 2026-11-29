@@ -279,7 +279,8 @@ async def collect_windows(request: Request):
             raw = await read_body(request)
             proof = gateway_proof(request, state.grant_verifier, grant, token, raw)
             items, receipt_only = parse_batch(raw)
-            if receipt_only and not authoritative:
+            paused_for_cut = not authoritative and getattr(state, "legacy_intake_closed", False)
+            if receipt_only and not authoritative and not paused_for_cut:
                 return error(404, "capability_off", "Authoritative window receipts are unavailable")
             if len(proof.rejected) != len(items):
                 raise AuthenticationError()
@@ -293,6 +294,8 @@ async def collect_windows(request: Request):
             if privacy_ready is not True:
                 return error(503, "privacy_unavailable", "Privacy unavailable")
             await require_live_subject(state.subject_fence, grant.sub)
+            if paused_for_cut:
+                return error(503, "unavailable", "Window collection is temporarily paused", retry_after=1)
             return await process(state, grant, proof, items, received_at, deadline)
     except AuthenticationError:
         return error(401, "unauthorized", "Invalid credential")

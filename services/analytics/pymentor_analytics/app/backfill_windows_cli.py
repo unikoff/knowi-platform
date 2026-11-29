@@ -23,7 +23,7 @@ from pymentor_analytics.adapters.auth.config import validate_authority_key_separ
 from pymentor_analytics.adapters.postgres.database import Database
 from pymentor_analytics.adapters.postgres.privacy import _CONTROL_LOCK
 from pymentor_analytics.adapters.postgres.student_windows_backfill import BackfillError, LiveProof, StudentWindowsBackfill
-from pymentor_analytics.adapters.postgres.student_windows_backfill_verify import observe_core, verify
+from pymentor_analytics.adapters.postgres.student_windows_backfill_verify import load_owner_selection, observe_core, verify
 from pymentor_analytics.adapters.postgres.student_windows_backfill_coverage import CoverageWitness
 from pymentor_analytics.adapters.privacy_authority.client import AuthorityClient, AuthorityConfig
 from pymentor_analytics.app.config import Settings, load_settings, local_deletion_config
@@ -73,6 +73,8 @@ def parser():
     result.add_argument("--batch-size", type=positive_count, default=100)
     result.add_argument("--max-batches", type=positive_count, default=100)
     result.add_argument("--proof", type=Path)
+    result.add_argument("--owner-selection-proof", type=Path)
+    result.add_argument("--owner-selection-sha256")
     result.add_argument("--coverage", type=Path, help="independent read-only source witness for verify")
     result.add_argument("--legacy-input-drained", action="store_true")
     result.add_argument("--details", type=Path, help="new private discrepancy file (verify only)")
@@ -190,7 +192,7 @@ async def guard_successor_schema(session):
         raise BackfillError("successor migration revision mismatch")
 
 
-async def run(args, settings, authority, core_url, witness):
+async def run(args, settings, authority, core_url, witness, *, read_only_observer=None):
     database = Database(settings)
     recovery_permit = host_boot_permitted if settings.host_boot_recovery_gate else None
     runtime = PrivacyRuntime(AuthorityClient(authority), database, recovery_permit=recovery_permit)
@@ -231,7 +233,13 @@ async def run(args, settings, authority, core_url, witness):
         core_reader = (partial(observe_core, psycopg, core_url, witness.core_target, require_tls=args.target == "release")
                        if core_url and witness else None)
         proof, proof_sha256 = load_proof(args.proof, args.run_id, args.t0)
+        owner_selection = load_owner_selection(args.owner_selection_proof, args.owner_selection_sha256,
+                                               args.run_id, args.t0)
         backfill = StudentWindowsBackfill(database, run_id=args.run_id, t0=args.t0, proof=proof)
+        if read_only_observer is not None:
+            if args.mode != "verify" or args.schema_revision != "a017" or owner_selection is None:
+                raise BackfillError("independent owner observation requires a pinned a017 verification")
+            return await read_only_observer(database, backfill, owner_selection)
         if args.mode == "plan":
             result = dict(status="CAPTURING", checkpoint=await backfill.plan())
         elif args.mode == "apply":
@@ -241,10 +249,10 @@ async def run(args, settings, authority, core_url, witness):
         elif args.details is not None:
             with args.details.open("x", encoding="utf-8") as details:
                 result = await verify(backfill, core_reader=core_reader, witness=witness, details=details,
-                                      schema_revision=args.schema_revision)
+                                      schema_revision=args.schema_revision, owner_selection=owner_selection)
         else:
             result = await verify(backfill, core_reader=core_reader, witness=witness,
-                                  schema_revision=args.schema_revision)
+                                  schema_revision=args.schema_revision, owner_selection=owner_selection)
         return dict(version=VERSION, schema=args.schema_revision, mode=args.mode, proof_sha256=proof_sha256, **result)
     finally:
         await runtime.stop()
@@ -259,6 +267,9 @@ def main(argv=None):
     try:
         if args.mode == "close-v2" and not args.legacy_input_drained:
             raise BackfillError("close-v2 requires the operator's old input/drain evidence")
+        if (args.owner_selection_proof is not None or args.owner_selection_sha256 is not None) and (
+                args.mode != "verify" or args.schema_revision != "a017"):
+            raise BackfillError("owner selection belongs only to a017 final verification")
         if (args.details is not None or args.coverage is not None) and args.mode != "verify":
             raise BackfillError("coverage and private details are available only for verify")
         witness = None

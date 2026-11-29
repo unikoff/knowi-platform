@@ -1,6 +1,7 @@
 """Independent read-only observation of both sides of the historical transfer."""
 import asyncio
 import json
+import re
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pymentor_analytics.adapters.postgres.student_windows_backfill import (
     FACTS, FENCES, GATE, JOURNAL, KEY, MEASURED, SCHEMA_READY, WORK, BackfillError, json_digest, stat_values,
+    live_digest, post_t0_source_digest, source_window,
 )
 from pymentor_analytics.adapters.postgres.student_windows_backfill_coverage import (
     CORE_QUERIES, CoreMeasure, CoreObservation, Measure, check_core_url, inspect_core,
@@ -22,7 +24,7 @@ from pymentor_analytics.adapters.postgres.student_windows_backfill_oracle import
 from pymentor_analytics.adapters.postgres.privacy import _CONTROL_LOCK
 from pymentor_analytics.contracts.core_transfer_v1 import fingerprint, validate_event
 from pymentor_analytics.contracts.v2 import AcceptedEvent, canonical_hash
-from pymentor_analytics.contracts.windows_v1 import WindowKey, WindowStat, canonical_stats
+from pymentor_analytics.contracts.windows_v1 import WindowKey, WindowSnapshot, WindowStat, canonical_stats, snapshot_digest
 from pymentor_analytics.modules.analytics.activity.bucket import BucketOverflow
 
 WINDOWS = "analytics.student_activity_windows"
@@ -42,7 +44,9 @@ CANDIDATES = text(f"""WITH measured AS (
     UNION SELECT {KEY} FROM {WINDOWS}
     UNION SELECT {KEY} FROM {CONTROL}
 )
-SELECT keys.*,w.stats,w.revision,work.result,c.revision AS control_revision,c.seq,
+SELECT keys.*,w.stats,w.revision,work.result,work.revision AS work_revision,
+       work.managed,work.post_t0_source_sha256,c.revision AS control_revision,c.seq,
+       c.reconciliation_evidence,c.history_backfill_owned,c.recheck_at,
        f.deleted=TRUE AS deleted
 FROM keys LEFT JOIN {WINDOWS} w USING ({KEY}) LEFT JOIN {WORK} work USING ({KEY})
 LEFT JOIN {CONTROL} c USING ({KEY}) LEFT JOIN {FENCES} f ON f.subject_ref=keys.student_id
@@ -128,6 +132,154 @@ class WindowTotals:
         return dict(keys=self.keys.result(), contexts=self.contexts.result(),
                     days={key: value.result() for key, value in sorted(self.days.items())},
                     courses={key: value.result() for key, value in sorted(self.courses.items())})
+
+
+OWNER_SELECTION_FIELDS = {
+    "version", "result", "key_sha256", "run_id", "t0", "snapshot", "snapshot_position",
+    "final_position", "case_fingerprint", "decision_sha256", "owner_authorization_evidence_sha256",
+    "browser_ack_evidence_sha256", "browser_commitment", "closed_catchup_receipt_sha256",
+    "closed_release_sha256", "runtime_fence_sha256", "raw_stats_sha256", "live_stats_sha256",
+    "post_t0_source_sha256", "live_sha256", "raw_total_ms", "live_total_ms", "delta_ms",
+    "revision", "server_epoch", "seq", "source_generation", "change_generation", "payload_hash",
+    "recorded_at",
+}
+OWNER_DIGEST_FIELDS = {
+    "key_sha256", "case_fingerprint", "decision_sha256", "owner_authorization_evidence_sha256",
+    "browser_ack_evidence_sha256", "browser_commitment", "closed_catchup_receipt_sha256",
+    "closed_release_sha256", "runtime_fence_sha256", "raw_stats_sha256", "live_stats_sha256",
+    "post_t0_source_sha256", "live_sha256", "payload_hash",
+}
+OWNER_INTEGER_FIELDS = {
+    "snapshot_position", "final_position", "raw_total_ms", "live_total_ms", "revision",
+    "server_epoch", "seq", "source_generation", "change_generation",
+}
+SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise BackfillError("duplicate owner-selection JSON key")
+        result[key] = value
+    return result
+
+
+def load_owner_selection(path, expected_sha256, run_id, t0):
+    """Read externally pinned owner decisions. This does not establish their provenance."""
+    if path is None and expected_sha256 is None:
+        return None
+    if path is None or not isinstance(expected_sha256, str) or not SHA256_HEX.fullmatch(expected_sha256):
+        raise BackfillError("owner selection file and SHA256 are both required")
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024 or sha256(raw).hexdigest() != expected_sha256:
+        raise BackfillError("owner selection bytes differ from the accepted SHA256")
+    try:
+        document = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        if (set(document) != {"version", "run_id", "t0", "final_position",
+                              "owner_authorization_evidence_sha256", "selections"}
+                or type(document["version"]) is not int or document["version"] != 1
+                or str(UUID(document["run_id"])) != str(run_id)
+                or datetime.fromisoformat(document["t0"]) != t0
+                or type(document["final_position"]) is not int or document["final_position"] < 0
+                or not isinstance(document["owner_authorization_evidence_sha256"], str)
+                or not SHA256_HEX.fullmatch(document["owner_authorization_evidence_sha256"])
+                or not isinstance(document["selections"], list)
+                or not 1 <= len(document["selections"]) <= 100):
+            raise BackfillError("owner selection manifest differs from the run or cut")
+        selections = {}
+        for item in document["selections"]:
+            if (not isinstance(item, dict) or set(item) != OWNER_SELECTION_FIELDS
+                    or type(item["version"]) is not int or item["version"] != 1
+                    or item["result"] != "owner_selected_live"
+                    or item["run_id"] != document["run_id"]
+                    or item["t0"] != document["t0"]
+                    or item["final_position"] != document["final_position"]
+                    or item["owner_authorization_evidence_sha256"] != document["owner_authorization_evidence_sha256"]
+                    or any(not isinstance(item[name], str) or not SHA256_HEX.fullmatch(item[name])
+                           for name in OWNER_DIGEST_FIELDS)
+                    or any(type(item[name]) is not int or item[name] < 0 for name in OWNER_INTEGER_FIELDS)
+                    or type(item["delta_ms"]) is not int
+                    or item["delta_ms"] != item["live_total_ms"] - item["raw_total_ms"]
+                    or not isinstance(item["snapshot"], str)
+                    or not re.fullmatch(r"[0-9]+:[0-9]+:(?:[0-9]+(?:,[0-9]+)*)?", item["snapshot"])
+                    or datetime.fromisoformat(item["recorded_at"]).utcoffset() is None
+                    or item["key_sha256"] in selections):
+                raise BackfillError("invalid owner-selected window evidence")
+            selections[item["key_sha256"]] = item
+    except (ValueError, TypeError, KeyError, UnicodeError, AttributeError) as exc:
+        raise BackfillError("invalid owner selection manifest") from exc
+    return {"sha256": expected_sha256, "document": document, "selections": selections}
+
+
+def _browser_commitment(key, state, stats_digest):
+    confirmed = state.confirmed
+    subject_digest = sha256(("CORP-598/607.V/" + str(key.student_id).lower()).encode()).hexdigest()
+    writer_digest = sha256(("CORP-598/writer/" + str(confirmed.writer_id).lower()).encode()).hexdigest()
+    body = {
+        "activity_date": key.activity_date.isoformat(), "slot_no": key.slot_no,
+        "client_final": confirmed.client_final, "payload_hash": confirmed.payload_hash,
+        "revision": confirmed.revision, "seq": confirmed.seq, "server_epoch": confirmed.server_epoch,
+        "writer_generation": confirmed.writer_generation, "stats_digest": stats_digest,
+        "subject_digest": subject_digest, "writer_digest": writer_digest,
+        "total_active_ms": sum(row.active_ms for row in confirmed.stats),
+    }
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    return sha256(b"CORP-598/receipt/v2/" + raw).hexdigest()
+
+
+async def _owner_selected(session, backfill, checkpoint, counts, key, row, raw_stats, live_stats, manifest):
+    if manifest is None or row["result"] != "owner_selected_live":
+        return False
+    expected = manifest["selections"].get(json_digest(key.model_dump(mode="json")))
+    evidence = (row["reconciliation_evidence"] or {}).get("owner_selected_live")
+    if expected is None or evidence != expected:
+        return False
+    if (not counts["v2_closed"] or checkpoint["final_position"] is None
+            or checkpoint["final_position"] != checkpoint["accepted_position"]
+            or checkpoint["accepted_position"] != checkpoint["applied_position"]
+            or checkpoint["final_position"] != manifest["document"]["final_position"]
+            or any(counts[name] for name in ("captured_pending", "uncaptured_cut", "keys_pending"))
+            or evidence["snapshot"] != checkpoint["snapshot"]
+            or evidence["snapshot_position"] != checkpoint["snapshot_position"]
+            or row["work_revision"] != row["revision"] or row["control_revision"] != row["revision"]
+            or row["managed"] is not False or row["history_backfill_owned"] is not True
+            or row["recheck_at"] is not None or row["deleted"]):
+        return False
+    state = await backfill.store._read(session, key)
+    confirmed = state.confirmed
+    if (confirmed is None or confirmed.writer_id is None or confirmed.seq is None
+            or confirmed.client_final is not True or state.state != "verified" or state.coverage_reasons
+            or state.reconciled_generation != state.source_generation
+            or confirmed.revision != evidence["revision"] or confirmed.seq != evidence["seq"]
+            or confirmed.server_epoch != evidence["server_epoch"]
+            or confirmed.payload_hash != evidence["payload_hash"]
+            or state.source_generation != evidence["source_generation"]
+            or state.change_generation != evidence["change_generation"]
+            or row["post_t0_source_sha256"] != evidence["post_t0_source_sha256"]
+            or live_digest(confirmed) != evidence["live_sha256"]
+            or json_digest(stat_values(raw_stats)) != evidence["raw_stats_sha256"]
+            or json_digest(stat_values(live_stats)) != evidence["live_stats_sha256"]
+            or sum(stat.active_ms for stat in raw_stats) != evidence["raw_total_ms"]
+            or sum(stat.active_ms for stat in live_stats) != evidence["live_total_ms"]
+            or not raw_stats or not live_stats
+            or {(x.tool_id, x.course_id, x.lesson_id) for x in raw_stats}
+               != {(x.tool_id, x.course_id, x.lesson_id) for x in live_stats}
+            or len(raw_stats) != 1 or len(live_stats) != 1):
+        return False
+    snapshot = WindowSnapshot(
+        activity_date=key.activity_date, slot_no=key.slot_no, writer_id=confirmed.writer_id,
+        writer_generation=confirmed.writer_generation, server_epoch=confirmed.server_epoch,
+        seq=confirmed.seq, stats=confirmed.stats, catalog_versions=dict(state.catalog_versions),
+        client_final=confirmed.client_final,
+    )
+    if snapshot_digest(snapshot) != confirmed.payload_hash:
+        return False
+    if _browser_commitment(key, state, evidence["live_stats_sha256"]) != evidence["browser_commitment"]:
+        return False
+    facts = await source_window(session, key)
+    return post_t0_source_digest(facts, key, backfill.t0) == evidence["post_t0_source_sha256"]
 
 
 async def analytics_sources(session, *, schema_revision="a016"):
@@ -269,7 +421,9 @@ async def verification_session(database, schema_revision):
 
 
 async def verify(backfill, *, core_sources=None, core_reader=None, witness=None, require_witness=True, details=None,
-                 schema_revision="a016"):
+                 schema_revision="a016", owner_selection=None):
+    if owner_selection is not None and schema_revision != "a017":
+        raise BackfillError("owner selection requires the a017 successor")
     guard = backfill.store._guard()
     async with verification_session(backfill.database, schema_revision) as session:
         await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
@@ -290,6 +444,12 @@ async def verify(backfill, *, core_sources=None, core_reader=None, witness=None,
             core_sources = await asyncio.to_thread(core_reader, transfers)
         expected = WindowTotals()
         actual = WindowTotals()
+        unselected_expected = WindowTotals()
+        unselected_actual = WindowTotals()
+        selected_raw = WindowTotals()
+        selected_live = WindowTotals()
+        selections = Aggregate()
+        admitted_keys = set()
         revisions = Aggregate()
         comparable = Counter()
         reasons = Counter()
@@ -316,14 +476,29 @@ async def verify(backfill, *, core_sources=None, core_reader=None, witness=None,
                 elif (row["revision"] is not None and row["revision"] != row["control_revision"]
                       or row["seq"] is not None and not values):
                     reason = "control_business_revision_or_payload"
-                elif calculated == values:
+                elif await _owner_selected(session, backfill, checkpoint, counts, key, row,
+                                           calculated, values, owner_selection):
+                    admitted_keys.add(json_digest(key.model_dump(mode="json")))
+                    comparable["owner_selected_live"] += 1
+                    selections.add((key.model_dump(mode="json"),
+                                    row["reconciliation_evidence"]["owner_selected_live"]))
+                    selected_raw.add(key, calculated)
+                    selected_live.add(key, values)
+                    continue
+                elif calculated == values and row["result"] != "owner_selected_live":
                     if calculated:
                         comparable["equal"] += 1
+                        unselected_expected.add(key, calculated)
+                        unselected_actual.add(key, values)
                     elif row["control_revision"] is not None:
                         comparable["control_only_empty"] += 1
                     continue
                 else:
                     reason = "different" if calculated and values else "missing" if calculated else "extra"
+            if calculated:
+                unselected_expected.add(key, calculated)
+            if values:
+                unselected_actual.add(key, values)
             comparable[reason] += 1
             why = row["result"] if row["result"] in (
                 "live_overlap_unknown", "still_collecting", "unsupported_interval") else reason
@@ -353,6 +528,8 @@ async def verify(backfill, *, core_sources=None, core_reader=None, witness=None,
         stop.append("final_v2_cut_unconfirmed")
     if mismatches.count:
         stop.append("window_union_mismatch")
+    if owner_selection is not None and admitted_keys != set(owner_selection["selections"]):
+        stop.append("owner_selection_unconfirmed")
     if unknown_sources:
         stop.append("source_class_unknown")
     observed_core = isinstance(core_sources, CoreObservation) and set(core_sources.sources) == set(CORE_QUERIES)
@@ -379,13 +556,19 @@ async def verify(backfill, *, core_sources=None, core_reader=None, witness=None,
         if any(mismatch.values()):
             stop.append("independent_coverage_values_differ")
         coverage = dict(evidence_sha256=witness.evidence_sha256, differences=mismatch)
+    windows = dict(union=sum(comparable.values()), classes=dict(comparable), reasons=dict(reasons),
+                   mismatches=mismatches.result(), expected=expected.result(), actual=actual.result(),
+                   actual_revisions=revisions.result())
+    if owner_selection is not None:
+        windows.update(
+            approved_selections=dict(manifest_sha256=owner_selection["sha256"], selected=selections.result(),
+                                     raw=selected_raw.result(), live=selected_live.result()),
+            unselected_expected=unselected_expected.result(), unselected_actual=unselected_actual.result(),
+        )
     return dict(status="STOP" if stop else "PASS", stop_reasons=stop, checkpoint=checkpoint, coverage=coverage,
                 verification_snapshot=snapshot, queue=dict(counts), msk_day_range=days,
                 source_classes=source, direct_core_sources=core_sources.report() if observed_core else None,
-                unknown_source_classes=unknown_sources,
-                windows=dict(union=sum(comparable.values()), classes=dict(comparable), reasons=dict(reasons),
-                             mismatches=mismatches.result(), expected=expected.result(), actual=actual.result(),
-                             actual_revisions=revisions.result()))
+                unknown_source_classes=unknown_sources, windows=windows)
 
 
 def observe_core(psycopg, dsn, target, transferred=None, *, require_tls=False):
