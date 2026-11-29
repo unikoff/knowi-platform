@@ -15,17 +15,17 @@
     {
       "name": "pymentor/core-api",
       "newName": "ghcr.io/unikoff/knowi-platform-core",
-      "digest": "sha256:62ca6c89277481ec10aa0df4fba9397e06cb7dfb5cf9d2ef2a33484c369a19ad"
+      "digest": "sha256:40feecd5717a3eacdc0da5674b205c68d28132f476a5fe9775c1aed8d6b043e5"
     },
     {
       "name": "pymentor/frontend",
       "newName": "ghcr.io/unikoff/knowi-platform-frontend",
-      "digest": "sha256:5ae615b5459b9d8136fbc5460bdefb2542a9c6ec91ceba5e8c7c05d1e46e473d"
+      "digest": "sha256:e5a485ff285e3b0080105c5409e42a84592fd0d72d9f4461c59f333930e6eac5"
     },
     {
       "name": "pymentor/preview-pool",
       "newName": "ghcr.io/unikoff/knowi-platform-runner-pool",
-      "digest": "sha256:266898350192dd2fc8d3cda0abe3799740877d7c7a81e98b6823d02f249b1daf"
+      "digest": "sha256:8e9f635dc8bc23ef90428710ad16c3cb9da1919a82b3ebafab5d3533a9bab700"
     }
   ]
 }
