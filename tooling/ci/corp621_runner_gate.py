@@ -43,6 +43,10 @@ def experimental_profile(env):
     profiles = {
         EXPERIMENTAL_BASE: EXPERIMENTAL_HEADS,
         'codex/cicd-sprint18-e-retry-base': RETRY_PROFILES,
+        'codex/cicd-sprint18-e-finish-base': {
+            'codex/cicd-sprint18-e-core-final': 'core-notifications',
+            'codex/cicd-sprint18-e-web-retry': 'web-operation-row',
+        },
     }
     return profiles.get(env.get('PR_BASE_REF'), {}).get(env.get('PR_HEAD_REF'))
 

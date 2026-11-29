@@ -2,14 +2,14 @@ name: Sprint 18 Core E evidence
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [codex/cicd-sprint18-e-retry-base]
+    branches: [codex/cicd-sprint18-e-finish-base]
     paths:
       - services/core-api/pymentor_core/modules/notifications/policy.py
 permissions:
   contents: read
 jobs:
   core-e:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-retry'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-final'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -85,7 +85,7 @@ jobs:
     env:
       CORE_E_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     needs: core-e
-    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-retry'
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-final'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

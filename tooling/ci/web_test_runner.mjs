@@ -55,15 +55,30 @@ function events(stdout) {
   }
   return {records, diagnostics, other};
 }
-function run(args) {
-  const started = Date.now();
-  const result = spawnSync(process.execPath, args, {cwd: app, encoding: "utf8", maxBuffer: 64 * 1024 * 1024});
-  const parsed = events(result.stdout ?? "");
-  return {completed: !result.error && result.status !== null, exit_code: result.status, signal: result.signal, error: result.error?.message ?? null, duration_ms: Date.now() - started, stderr: result.stderr ?? "", ...parsed};
+let childIndex = 0;
+const childTimeoutMs = Number(process.env.CORP619_CHILD_TIMEOUT_MS ?? 90000);
+if (!Number.isInteger(childTimeoutMs) || childTimeoutMs < 1000 || childTimeoutMs > 180000) throw new Error("Invalid child timeout");
+function run(args, label) {
+  const started = Date.now(), index = ++childIndex;
+  const progress = options["--progress-output"];
+  const event = (stage, data = {}) => { const line = JSON.stringify({index, label, stage, at: new Date().toISOString(), ...data}); if (progress) fs.appendFileSync(progress, line + "\n"); console.log(`CORP619_CHILD ${line}`); };
+  event("started", {timeout_ms: childTimeoutMs});
+  const result = spawnSync(process.execPath, args, {cwd: app, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: childTimeoutMs, killSignal: "SIGKILL"});
+  let parsed;
+  try { parsed = events(result.stdout ?? ""); }
+  catch (error) { parsed = {records: [], diagnostics: [], other: [], parse_error: String(error)}; }
+  const outcome = {completed: !result.error && result.status !== null && !parsed.parse_error, exit_code: result.status, signal: result.signal, error: result.error?.message ?? parsed.parse_error ?? null, duration_ms: Date.now() - started, stderr: result.stderr ?? "", ...parsed};
+  if (progress) {
+    const folder = progress + ".children";
+    fs.mkdirSync(folder, {recursive: true});
+    fs.writeFileSync(path.join(folder, String(index).padStart(3, "0") + ".json"), JSON.stringify({label, args, raw_stdout: result.stdout ?? "", ...outcome}, null, 2) + "\n");
+  }
+  event("finished", {completed: outcome.completed, exit_code: outcome.exit_code, error: outcome.error, duration_ms: outcome.duration_ms});
+  return outcome;
 }
 function argumentsOf() {
   const args = process.argv.slice(2), out = {};
-  while (args.length) { const key = args.shift(); if (!["--selector", "--output", "--expected", "--context", "--planned-output", "--planned-ids"].includes(key) || !args.length || out[key]) throw new Error(`Invalid option ${key}`); out[key] = args.shift(); }
+  while (args.length) { const key = args.shift(); if (!["--selector", "--output", "--expected", "--context", "--planned-output", "--planned-ids", "--progress-output"].includes(key) || !args.length || out[key]) throw new Error(`Invalid option ${key}`); out[key] = args.shift(); }
   if (!out["--selector"] || !out["--output"]) throw new Error("Usage: node web_test_runner.mjs --selector selector.json --output report.json [--expected ids.json]");
   return out;
 }
@@ -71,7 +86,7 @@ const options = argumentsOf();
 const selector = JSON.parse(fs.readFileSync(options["--selector"], "utf8"));
 let files, scripts = [], plannedIds = null, registry = null;
 if (selector.type === "discovery" && selector.values?.length === 1 && selector.values[0] === "legacy.web.release") {
-  registry = run([path.join(app, "tools/course-registry.mjs")]);
+  registry = run([path.join(app, "tools/course-registry.mjs")], "course-registry");
   if (!registry.completed || registry.exit_code !== 0) throw new Error("Course registry failed before discovery");
   files = discovery(); scripts = standalone;
 } else if (selector.type === "discovery" && selector.values?.length === 1 && selector.values[0] === "web-operation-row-v1") {
@@ -103,8 +118,19 @@ const context = options["--context"] ? JSON.parse(fs.readFileSync(options["--con
 if (context && (context.service !== "web" || !plannedIds || !options["--planned-output"])) throw new Error("Evidence context requires service=web, selector-derived planned IDs and a prior planned-output");
 if (options["--planned-output"]) fs.writeFileSync(options["--planned-output"], JSON.stringify({...context, schema_version: "1", ids: plannedIds, files, scripts}, null, 2) + "\n");
 const executionStarted = Date.now();
-const tests = files.length ? run(["--test", "--test-concurrency=1", `--test-reporter=${reporterUrl}`, ...files.map(file => path.join(root, file))]) : {completed: true, exit_code: 0, signal: null, error: null, duration_ms: 0, stderr: "", records: [], diagnostics: [], other: []};
-const scriptResults = scripts.map(file => ({path: file, ...run([`--test-reporter=${reporterUrl}`, path.join(root, file)])}));
+const fileRuns = [];
+for (const file of files) {
+  const result = run(["--test", "--test-concurrency=1", `--test-reporter=${reporterUrl}`, path.join(root, file)], file);
+  fileRuns.push({path: file, ...result});
+  if (!result.completed) break;
+}
+const tests = {completed: fileRuns.length === files.length && fileRuns.every(r => r.completed), exit_code: fileRuns.every(r => r.exit_code === 0) ? 0 : 1, signal: null, error: fileRuns.find(r => r.error)?.error ?? null, duration_ms: fileRuns.reduce((n, r) => n + r.duration_ms, 0), stderr: fileRuns.map(r => r.stderr).join("\n"), records: fileRuns.flatMap(r => r.records), diagnostics: fileRuns.flatMap(r => r.diagnostics), other: fileRuns.flatMap(r => r.other), file_runs: fileRuns};
+const scriptResults = [];
+if (tests.completed) for (const file of scripts) {
+  const result = {path: file, ...run([`--test-reporter=${reporterUrl}`, path.join(root, file)], file)};
+  scriptResults.push(result);
+  if (!result.completed) break;
+}
 const scriptCompletion = scriptResults.map(s => ({id: `${s.path} :: [script]`, file: s.path, name: "[script]", status: s.completed && s.exit_code === 0 ? "pass" : "fail", kind: "script", duration_ms: s.duration_ms}));
 const allRecords = [...tests.records, ...scriptResults.flatMap(s => s.records), ...scriptCompletion];
 const actual = allRecords.map(r => r.id), seen = new Set(), duplicates = [...new Set(actual.filter(id => seen.has(id) || !seen.add(id)))];
@@ -118,5 +144,5 @@ const missingExpected = expected ? [...expectedSet].filter(id => !actualSet.has(
 const unexpectedExpected = expected ? [...actualSet].filter(id => !expectedSet.has(id)).sort() : null;
 const report = {...context, schema_version: "1", environment_ready: context?.environment_ready === true && process.version === "v24.18.0", duration_seconds: (Date.now() - executionStarted) / 1000, results, version: 1, node: process.version, selector, planned_files: files, planned_scripts: scripts, planned_ids: planned, expected_ids: expected, actual_ids: actual, missing, unexpected, missing_expected: missingExpected, unexpected_expected: unexpectedExpected, duplicates, registry, tests, scripts: scriptResults, exact_id_comparison_available: !!planned};
 fs.writeFileSync(options["--output"], JSON.stringify(report, null, 2) + "\n");
-const failed = !tests.completed || tests.exit_code !== 0 || (files.length > 0 && !tests.records.length) || scriptResults.some(s => !s.completed || s.exit_code !== 0) || allRecords.some(r => r.status !== "pass") || duplicates.length || (planned && (missing.length || unexpected.length || new Set(planned).size !== planned.length)) || (expected && (missingExpected.length || unexpectedExpected.length || expectedSet.size !== expected.length));
+const failed = !tests.completed || tests.exit_code !== 0 || (files.length > 0 && !tests.records.length) || scriptResults.length !== scripts.length || scriptResults.some(s => !s.completed || s.exit_code !== 0) || allRecords.some(r => r.status !== "pass") || duplicates.length || (planned && (missing.length || unexpected.length || new Set(planned).size !== planned.length)) || (expected && (missingExpected.length || unexpectedExpected.length || expectedSet.size !== expected.length));
 if (failed) process.exitCode = 1;
