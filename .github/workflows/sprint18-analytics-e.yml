@@ -1,0 +1,90 @@
+name: Sprint 18 Analytics E (no publish)
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [codex/cicd-sprint18-e-base]
+    paths: [services/analytics/pymentor_analytics/app/telemetry.py]
+permissions:
+  contents: read
+jobs:
+  analytics-e:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-analytics' || github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-analytics-negative') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONPATH: .:services/analytics
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12.16'
+      - name: Bind run to same-repository PR and exact commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python -B tooling/ci/sprint18_analytics_e.py bind
+          base_sha=$(python -c 'import json, os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["sha"])')
+          git cat-file -e "$base_sha^{commit}"
+          python -B tooling/ci/release_plan.py --mode pr --head "$EXPECTED_SHA" --base-ref "$base_sha" --experimental-profile analytics-telemetry > evidence/plan.json
+          python -B tooling/ci/sprint18_analytics_e.py plan
+      - name: Install pinned dependencies and Core fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install -r services/analytics/requirements-dev.txt
+          core_venv="$RUNNER_TEMP/analytics-core-fixture"
+          python -m venv "$core_venv"
+          "$core_venv/bin/python" -m pip install -r services/core-api/requirements-dev.txt
+          echo "KNOWI_ANALYTICS_CI_CORE_PYTHON=$core_venv/bin/python" >> "$GITHUB_ENV"
+          python -m pip check
+          python --version > evidence/python.txt
+          python -m pip freeze > evidence/packages.txt
+          docker version > evidence/docker.txt
+      - name: Execute broad and selected on the exact same candidate
+        shell: bash
+        run: |
+          python -B tooling/ci/sprint18_analytics_e.py run-tests
+      - name: Exercise isolated PostgreSQL 16 and required opt-ins
+        shell: bash
+        env:
+          ANALYTICS_RUN_SYNTHETIC_PRIVACY_INTEGRATION: '1'
+          ANALYTICS_RUN_ACTIVITY_DAY_PROJECTION_SYNTHETIC: '1'
+          ANALYTICS_RUN_FULL_RESTORE_SYNTHETIC: '1'
+        run: |
+          set -euo pipefail
+          python -B services/analytics/tools/setup_local_postgres.py
+          archive_override="$RUNNER_TEMP/analytics-archive.compose.yaml"
+          printf 'services:\n  analytics-postgres:\n    labels:\n      knowi.scope: a014-rollback-qa\n' > "$archive_override"
+          pg=(docker compose -p knowi-analytics-01a1df75 -f infra/analytics-local/compose.postgres.yaml -f "$archive_override")
+          trap '"${pg[@]}" down --volumes' EXIT
+          "${pg[@]}" up -d --wait
+          container=$("${pg[@]}" ps -q analytics-postgres)
+          export ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER
+          ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER=$(docker inspect --format '{{.Id}}' "$container")
+          export ANALYTICS_SYNTHETIC_PG_CONTAINER_ID="$ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER"
+          docker inspect "$ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER" --format '{{json .State.Health}}' > evidence/pg-health.json
+          docker inspect "$ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER" --format '{{.Config.Image}} {{index .Config.Labels "knowi.analytics.synthetic"}} {{index .Config.Labels "knowi.scope"}}' > evidence/pg-identity.txt
+          docker exec "$ANALYTICS_SYNTHETIC_ARCHIVE_CONTAINER" postgres --version > evidence/pg-version.txt
+          python -B tooling/ci/sprint18_analytics_e.py run-pg
+      - name: Evaluate evidence
+        if: always()
+        env:
+          ANALYTICS_RUN_SYNTHETIC_PRIVACY_INTEGRATION: '1'
+          ANALYTICS_RUN_ACTIVITY_DAY_PROJECTION_SYNTHETIC: '1'
+          ANALYTICS_RUN_FULL_RESTORE_SYNTHETIC: '1'
+        run: python -B tooling/ci/sprint18_analytics_e.py evaluate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: analytics-e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error

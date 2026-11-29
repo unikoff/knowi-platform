@@ -1,0 +1,95 @@
+name: Sprint 18 Web E (no publish)
+on:
+  pull_request:
+    branches: [codex/cicd-sprint18-e-base]
+    types: [opened, reopened, synchronize]
+    paths: [apps/web/src/features/admin/OperationRow.tsx]
+permissions: {}
+concurrency:
+  group: sprint18-web-e-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  web-evidence:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-web' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out reference
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.18.0'
+      - name: Verify scope and plan
+        working-directory: candidate
+        env:
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVIDENCE: ${{ runner.temp }}/corp619
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE"
+          test "$BASE_REPO" = "$HEAD_REPO"
+          test "$BASE_REF" = 'codex/cicd-sprint18-e-base'
+          test "$HEAD_REF" = 'codex/cicd-sprint18-e-web'
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test "$(git -C ../baseline rev-parse HEAD)" = "$BASE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
+          git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$EVIDENCE/changed-paths.txt"
+          test "$(cat "$EVIDENCE/changed-paths.txt")" = 'apps/web/src/features/admin/OperationRow.tsx'
+          python tooling/ci/corp619_web_evidence.py prepare "$EVIDENCE"
+          python tooling/ci/release_plan.py --mode pr --base-ref "$BASE_SHA" --head "$HEAD_SHA" --experimental-profile web-operation-row > "$EVIDENCE/plan.json"
+          python tooling/ci/corp619_web_evidence.py plan "$EVIDENCE/plan.json" "$BASE_SHA" "$HEAD_SHA"
+          printf '{"base_sha":"%s","head_sha":"%s","run_id":"%s","run_attempt":"%s","node":"%s"}\n' "$BASE_SHA" "$HEAD_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$(node --version)" > "$EVIDENCE/run.json"
+      - name: Install baseline dependencies
+        working-directory: baseline/apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Capture baseline wide inventory
+        working-directory: baseline
+        env:
+          EVIDENCE: ${{ runner.temp }}/corp619
+        run: |
+          set -euo pipefail
+          node tooling/ci/web_test_runner.mjs --selector "$EVIDENCE/wide-selector.json" --output "$EVIDENCE/baseline-wide.json"
+          python tooling/ci/corp619_web_evidence.py golden "$EVIDENCE/baseline-wide.json" "$EVIDENCE/wide-baseline-ids.json"
+      - name: Install candidate dependencies
+        working-directory: candidate/apps/web
+        run: npm ci --no-audit --no-fund
+      - name: Run selected and wide on candidate SHA
+        working-directory: candidate
+        env:
+          EVIDENCE: ${{ runner.temp }}/corp619
+        run: |
+          set +e
+          node tooling/ci/web_test_runner.mjs --selector "$EVIDENCE/selected-selector.json" --expected "$EVIDENCE/selected-golden.json" --output "$EVIDENCE/selected.json" --planned-output "$EVIDENCE/planned.json"
+          selected=$?
+          node tooling/ci/web_test_runner.mjs --selector "$EVIDENCE/wide-selector.json" --expected "$EVIDENCE/wide-baseline-ids.json" --output "$EVIDENCE/wide.json"
+          wide=$?
+          python tooling/ci/corp619_web_evidence.py compare "$EVIDENCE/selected.json" "$EVIDENCE/wide.json" "$EVIDENCE/planned.json" "$EVIDENCE/wide-baseline-ids.json" | tee "$EVIDENCE/comparison.txt"
+          compared=${PIPESTATUS[0]}
+          test "$selected" -eq 0 && test "$wide" -eq 0 && test "$compared" -eq 0
+      - name: Retain evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
+        with:
+          name: corp619-web-e-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/corp619/
+          if-no-files-found: error
+          retention-days: 14

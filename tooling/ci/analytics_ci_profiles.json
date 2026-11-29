@@ -1,0 +1,122 @@
+{
+  "schema_version": "1",
+  "baseline_sha": "89121415a834a9149a33c320fb5a26636ec034f2",
+  "profiles": {
+    "telemetry": {
+      "ids": [
+        {
+          "id": "services/analytics/tests/http/test_intake.py::test_closed_legacy_ingress_preserves_credential_denials_and_bypasses_storage",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_ack_counters_are_bounded_and_do_not_retain_identity_or_bad_labels",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_diagnostic_failure_or_arbitrary_labels_do_not_leak_in_response",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_lock_query_filters_waiting_sessions_to_current_database",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_pool_metrics_are_bounded_and_unsupported_values_are_unknown",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_pool_snapshot_handles_unallocated_overflow_and_unsupported_pool",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_private_processor_metrics_work_while_privacy_is_closed",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_streamed_or_oversized_ack_never_grows_process_state",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        },
+        {
+          "id": "services/analytics/tests/observability/test_metrics.py::test_waiting_locks_are_optional_and_validated",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        }
+      ],
+      "junit_mapping": {
+        "tests.http.test_intake::test_closed_legacy_ingress_preserves_credential_denials_and_bypasses_storage": "services/analytics/tests/http/test_intake.py::test_closed_legacy_ingress_preserves_credential_denials_and_bypasses_storage",
+        "tests.observability.test_metrics::test_ack_counters_are_bounded_and_do_not_retain_identity_or_bad_labels": "services/analytics/tests/observability/test_metrics.py::test_ack_counters_are_bounded_and_do_not_retain_identity_or_bad_labels",
+        "tests.observability.test_metrics::test_diagnostic_failure_or_arbitrary_labels_do_not_leak_in_response": "services/analytics/tests/observability/test_metrics.py::test_diagnostic_failure_or_arbitrary_labels_do_not_leak_in_response",
+        "tests.observability.test_metrics::test_lock_query_filters_waiting_sessions_to_current_database": "services/analytics/tests/observability/test_metrics.py::test_lock_query_filters_waiting_sessions_to_current_database",
+        "tests.observability.test_metrics::test_pool_metrics_are_bounded_and_unsupported_values_are_unknown": "services/analytics/tests/observability/test_metrics.py::test_pool_metrics_are_bounded_and_unsupported_values_are_unknown",
+        "tests.observability.test_metrics::test_pool_snapshot_handles_unallocated_overflow_and_unsupported_pool": "services/analytics/tests/observability/test_metrics.py::test_pool_snapshot_handles_unallocated_overflow_and_unsupported_pool",
+        "tests.observability.test_metrics::test_private_processor_metrics_work_while_privacy_is_closed": "services/analytics/tests/observability/test_metrics.py::test_private_processor_metrics_work_while_privacy_is_closed",
+        "tests.observability.test_metrics::test_streamed_or_oversized_ack_never_grows_process_state": "services/analytics/tests/observability/test_metrics.py::test_streamed_or_oversized_ack_never_grows_process_state",
+        "tests.observability.test_metrics::test_waiting_locks_are_optional_and_validated": "services/analytics/tests/observability/test_metrics.py::test_waiting_locks_are_optional_and_validated"
+      },
+      "required_opt_ins": {}
+    },
+    "synthetic_pg": {
+      "ids": [
+        {
+          "id": "services/analytics/tests/activity_day_projection/test_a014_full_restore_pg.py::test_a014_full_archive_restore_changes_history_revision",
+          "required": true,
+          "requires_postgres": true,
+          "opt_ins": [
+            "ANALYTICS_RUN_ACTIVITY_DAY_PROJECTION_SYNTHETIC",
+            "ANALYTICS_RUN_FULL_RESTORE_SYNTHETIC"
+          ]
+        },
+        {
+          "id": "services/analytics/tests/privacy_authority/test_production_chain_synthetic.py::test_protected_dual_delivery_and_purge",
+          "required": true,
+          "requires_postgres": true,
+          "opt_ins": [
+            "ANALYTICS_RUN_SYNTHETIC_PRIVACY_INTEGRATION"
+          ]
+        },
+        {
+          "id": "services/analytics/tests/privacy_authority/test_protected_query_http_pg.py::test_protected_query_scoped_http_on_postgres",
+          "required": true,
+          "requires_postgres": true,
+          "opt_ins": [
+            "ANALYTICS_RUN_SYNTHETIC_PRIVACY_INTEGRATION"
+          ]
+        },
+        {
+          "id": "services/analytics/tests/privacy_authority/test_protected_query_http_pg.py::test_scoped_fixture_grant_is_signed_and_single_subject",
+          "required": true,
+          "requires_postgres": false,
+          "opt_ins": []
+        }
+      ],
+      "junit_mapping": {
+        "tests.activity_day_projection.test_a014_full_restore_pg::test_a014_full_archive_restore_changes_history_revision": "services/analytics/tests/activity_day_projection/test_a014_full_restore_pg.py::test_a014_full_archive_restore_changes_history_revision",
+        "tests.privacy_authority.test_production_chain_synthetic::test_protected_dual_delivery_and_purge": "services/analytics/tests/privacy_authority/test_production_chain_synthetic.py::test_protected_dual_delivery_and_purge",
+        "tests.privacy_authority.test_protected_query_http_pg::test_protected_query_scoped_http_on_postgres": "services/analytics/tests/privacy_authority/test_protected_query_http_pg.py::test_protected_query_scoped_http_on_postgres",
+        "tests.privacy_authority.test_protected_query_http_pg::test_scoped_fixture_grant_is_signed_and_single_subject": "services/analytics/tests/privacy_authority/test_protected_query_http_pg.py::test_scoped_fixture_grant_is_signed_and_single_subject"
+      },
+      "required_opt_ins": {
+        "ANALYTICS_RUN_ACTIVITY_DAY_PROJECTION_SYNTHETIC": "1",
+        "ANALYTICS_RUN_FULL_RESTORE_SYNTHETIC": "1",
+        "ANALYTICS_RUN_SYNTHETIC_PRIVACY_INTEGRATION": "1"
+      }
+    }
+  }
+}

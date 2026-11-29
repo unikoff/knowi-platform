@@ -1,0 +1,28 @@
+{
+  "source": "independent pytest collection on 89121415; notification and landing outbox tests; reviewed CORP-618",
+  "ids": [
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_admin_queue_metrics_omit_event_payload_and_cli_retry_requeues_failed_landing",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_shared_worker_alternates_landing_and_booking_queues",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_keeps_two_landing_destinations_isolated",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_marks_permanent_landing_failure_failed_and_invalidates_destination",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_may_redeliver_landing_event_after_ambiguous_timeout",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_recovers_an_expired_landing_lease",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_retries_failed_landing_delivery_without_logging_the_bot_token",
+    "services/core-api/tests/regression/test_landing_notification_worker.py::LandingNotificationWorkerTests::test_worker_sends_landing_event_to_its_original_config_version",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_booking_and_notification_are_committed_together",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_cancellation_adds_ordered_notification_in_the_same_transaction",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_exhausted_expired_lease_moves_to_failed",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_expired_worker_lease_can_be_recovered",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_failed_booking_commit_does_not_leave_slot_or_notification",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_old_sent_events_are_pruned",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_older_event_blocks_later_event_for_same_slot",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_permanent_failure_is_marked_failed",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_rate_limit_pauses_new_events_for_other_slots",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_retry_does_not_resend_old_booking_after_sent_cancellation",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_telegram_retry_after_is_used_for_rate_limit",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_transient_failure_is_scheduled_for_retry",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationOutboxTests::test_worker_sends_and_marks_success",
+    "services/core-api/tests/regression/test_notification_worker.py::NotificationWorkerProcessTests::test_worker_lock_excludes_another_process_and_recovers_after_release",
+    "services/core-api/tests/regression/test_notification_worker.py::test_network_delivery_does_not_hold_claim_transaction"
+  ]
+}

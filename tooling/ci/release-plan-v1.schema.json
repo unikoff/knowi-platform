@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://knowi.local/schemas/release-plan-v1.json",
+  "title": "Release test plan v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": "1"
+    },
+    "rules_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "candidate_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "base_sha": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base_unavailable_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event": {
+      "enum": [
+        "pr",
+        "push"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "selected",
+        "full"
+      ]
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "enum": [
+              "core",
+              "web",
+              "analytics",
+              "runner"
+            ]
+          },
+          "group_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reasons": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "path",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "selector": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "ids",
+                  "discovery"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "type",
+              "values"
+            ],
+            "additionalProperties": false
+          },
+          "environment": {
+            "type": "string",
+            "minLength": 1
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "expansion": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "scope",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "service",
+          "group_id",
+          "reasons",
+          "selector",
+          "environment",
+          "required",
+          "expansion"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "empty_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "build": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "reuse": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "image_sources": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+      }
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "check_reasons": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "core_checks": {
+      "type": "boolean"
+    },
+    "web_checks": {
+      "type": "boolean"
+    },
+    "analytics_checks": {
+      "type": "boolean"
+    },
+    "runner_checks": {
+      "type": "boolean"
+    },
+    "core_rehearsal": {
+      "type": "boolean"
+    },
+    "analytics_rehearsal": {
+      "type": "boolean"
+    },
+    "deploy": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema_version",
+    "rules_version",
+    "candidate_sha",
+    "base_sha",
+    "base_unavailable_reason",
+    "event",
+    "mode",
+    "groups",
+    "empty_reason",
+    "build",
+    "reuse",
+    "image_sources",
+    "reasons",
+    "check_reasons",
+    "core_checks",
+    "web_checks",
+    "analytics_checks",
+    "runner_checks",
+    "core_rehearsal",
+    "analytics_rehearsal",
+    "deploy"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "base_sha": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "mode": {
+            "const": "full"
+          },
+          "base_unavailable_reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "groups": {
+            "maxItems": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "empty_reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}

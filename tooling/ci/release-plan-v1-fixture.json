@@ -1,0 +1,58 @@
+{
+  "schema_version": "1",
+  "rules_version": "fixture-1",
+  "candidate_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "base_unavailable_reason": null,
+  "event": "pr",
+  "mode": "selected",
+  "groups": [
+    {
+      "service": "runner",
+      "group_id": "runner.manifest",
+      "reasons": [
+        {
+          "path": "services/runner-pool/pool_manager.py",
+          "reason": "Private Runner pool manager"
+        }
+      ],
+      "selector": {
+        "type": "discovery",
+        "values": [
+          "fixture.runner.manifest"
+        ]
+      },
+      "environment": "fixture.runner",
+      "required": true,
+      "expansion": {
+        "scope": "manifest",
+        "reason": "fixture; replace with service-owned rule"
+      }
+    }
+  ],
+  "empty_reason": null,
+  "build": [
+    "runner-pool"
+  ],
+  "reuse": {},
+  "image_sources": {
+    "core": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "core-migrations": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "frontend": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "runner-pool": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "analytics": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "core_checks": false,
+  "web_checks": false,
+  "analytics_checks": false,
+  "runner_checks": true,
+  "core_rehearsal": false,
+  "analytics_rehearsal": false,
+  "deploy": true,
+  "reasons": [
+    "1 changed path"
+  ],
+  "check_reasons": {
+    "runner": "services/runner-pool/pool_manager.py: Private Runner pool manager"
+  }
+}
