@@ -2,7 +2,7 @@ name: Sprint 18 contract E
 
 on:
   pull_request:
-    branches: [codex/cicd-sprint18-e-base]
+    branches: [codex/cicd-sprint18-e-retry-base]
     types: [opened, synchronize, reopened]
     paths: [services/core-api/pymentor_core/adapters/legacy_runner/provider.py]
 
@@ -13,7 +13,7 @@ jobs:
   contract-e:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-contracts'
+      github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-contracts-retry'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

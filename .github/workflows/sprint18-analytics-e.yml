@@ -2,13 +2,12 @@ name: Sprint 18 Analytics E (no publish)
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [codex/cicd-sprint18-e-base]
+    branches: [codex/cicd-sprint18-e-retry-base]
     paths: [services/analytics/pymentor_analytics/app/telemetry.py]
 permissions:
   contents: read
 jobs:
   analytics-e:
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-analytics' || github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-analytics-negative') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -31,8 +30,9 @@ jobs:
           mkdir -p evidence
           [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          cp "$GITHUB_EVENT_PATH" evidence/event.json
           python -B tooling/ci/sprint18_analytics_e.py bind
-          base_sha=$(python -c 'import json, os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["sha"])')
+          base_sha=$(python -c 'import json; print(json.load(open("evidence/event.json"))["pull_request"]["base"]["sha"])')
           git cat-file -e "$base_sha^{commit}"
           python -B tooling/ci/release_plan.py --mode pr --head "$EXPECTED_SHA" --base-ref "$base_sha" --experimental-profile analytics-telemetry > evidence/plan.json
           python -B tooling/ci/sprint18_analytics_e.py plan

@@ -15,6 +15,12 @@ REG = json.loads(Path('tooling/ci/analytics_ci_profiles.json').read_text(encodin
 ACK = 'services/analytics/tests/observability/test_metrics.py::test_ack_counters_are_bounded_and_do_not_retain_identity_or_bad_labels'
 RESTORE = 'services/analytics/tests/activity_day_projection/test_a014_full_restore_pg.py::test_a014_full_archive_restore_changes_history_revision'
 PATH = 'services/analytics/pymentor_analytics/app/telemetry.py'
+# Independently reviewed expansion for discovery selector analytics-observability-v1.
+# Registry contains expected IDs; this list intentionally contains selectors only.
+SELECTORS = [
+    'services/analytics/tests/observability/test_metrics.py',
+    'services/analytics/tests/http/test_intake.py::test_closed_legacy_ingress_preserves_credential_denials_and_bypasses_storage',
+]
 
 def dump(name, value):
     (E / name).write_text(json.dumps(value, indent=2, sort_keys=True) + '\n', encoding='utf-8')
@@ -27,15 +33,15 @@ def command(*args):
     return subprocess.check_output(args).decode('utf-8')
 
 def bind():
-    event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
+    event = json.loads((E / 'event.json').read_text(encoding='utf-8'))
     require(event.get('action') in ('opened', 'synchronize', 'reopened'), 'unsupported event')
     pr = event['pull_request']
     require(pr['state'] == 'open', 'PR is not open')
     repo = os.environ['GITHUB_REPOSITORY']
     sha = os.environ['EXPECTED_SHA']
     require(pr['base']['repo']['full_name'] == repo and pr['head']['repo']['full_name'] == repo, 'PR must be same repository')
-    heads = {'codex/cicd-sprint18-e-analytics': 'healthy', 'codex/cicd-sprint18-e-analytics-negative': 'negative'}
-    require(pr['base']['ref'] == 'codex/cicd-sprint18-e-base' and pr['head']['ref'] in heads, 'unexpected PR branches')
+    heads = {'codex/cicd-sprint18-e-analytics-retry': 'healthy', 'codex/cicd-sprint18-e-analytics-negative-retry': 'negative'}
+    require(pr['base']['ref'] == 'codex/cicd-sprint18-e-retry-base' and pr['head']['ref'] in heads, 'unexpected PR branches')
     require(pr['head']['sha'] == sha, 'head revision mismatch')
     base = pr['base']['sha']
     paths = command('git', 'diff', '--name-only', '--no-renames', base, sha).splitlines()
@@ -67,7 +73,7 @@ def plan():
     require(g.get('selector') == {'type': 'discovery', 'values': ['analytics-observability-v1']} and g.get('environment') == 'analytics-ci-python31216', 'unexpected selector or environment')
     item = check_registry(REG, 'telemetry')
     dump('independent-expected.json', {'source': 'reviewed analytics_ci_profiles.json; anchored in analytics_ci_profile.py', 'ids': item['ids']})
-    dump('planned-ids.json', {'selector': g['selector'], 'ids': [x['id'] for x in item['ids']]})
+    dump('discovery-selector.json', {'selector': g['selector'], 'pytest_selectors': SELECTORS})
 
 def run(name, args, env=None):
     start = time.monotonic()
@@ -76,8 +82,26 @@ def run(name, args, env=None):
     dump(name + '-execution.json', {'exit_code': result.returncode, 'duration_seconds': time.monotonic() - start, 'sha': command('git', 'rev-parse', 'HEAD').strip(), 'arguments': args})
 
 def run_tests():
+    # Derive the actual planned node IDs from pytest collection, never the expected registry.
+    start = time.monotonic()
+    result = subprocess.run([sys.executable, '-B', '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', *SELECTORS], capture_output=True, text=True, check=False)
+    (E / 'collection.stdout').write_text(result.stdout, encoding='utf-8')
+    (E / 'collection.stderr').write_text(result.stderr, encoding='utf-8')
+    dump('collection-execution.json', {'exit_code': result.returncode, 'duration_seconds': time.monotonic() - start,
+         'sha': command('git', 'rev-parse', 'HEAD').strip(), 'arguments': SELECTORS})
+    require(result.returncode == 0, 'pytest collection failed')
+    ids = []
+    for line in result.stdout.splitlines():
+        if line.startswith('tests/') and '::' in line:
+            ids.append('services/analytics/' + line.strip())
+        elif line.startswith('services/analytics/tests/') and '::' in line:
+            ids.append(line.strip())
+    require(ids and len(ids) == len(set(ids)), 'pytest collection empty or duplicate')
+    dump('planned-ids.json', {'selector': 'analytics-observability-v1', 'ids': ids, 'source': 'pytest --collect-only', 'sha': command('git', 'rev-parse', 'HEAD').strip()})
+    expected = set(EXPECTED['telemetry'])
+    require(set(ids) == expected, 'collected IDs differ from independent expected registry')
     run('broad', ['services/analytics/tests'])
-    run('selected', sorted(EXPECTED['telemetry']))
+    run('selected', SELECTORS)
 
 def run_pg():
     require(platform.system() == 'Linux' and platform.python_version() == '3.12.16', 'wrong runtime')
@@ -126,7 +150,13 @@ def evaluate():
                 found[ident] = outcome
         return found
     narrow, wide = project(selected), project(broad)
-    require(set(narrow) == expected and set(wide) == expected and len(selected) == len(expected), 'missing/extra mandatory IDs')
+    planned = json.loads((E / 'planned-ids.json').read_text(encoding='utf-8'))
+    collected = json.loads((E / 'collection-execution.json').read_text(encoding='utf-8'))
+    planned_ids = planned.get('ids', [])
+    require(planned.get('selector') == 'analytics-observability-v1' and planned.get('source') == 'pytest --collect-only' and planned.get('sha') == coords['candidate_sha'], 'invalid planned evidence')
+    require(collected['exit_code'] == 0 and collected['sha'] == coords['candidate_sha'] and collected['arguments'] == SELECTORS, 'invalid collection evidence')
+    require(len(planned_ids) == len(set(planned_ids)) and set(planned_ids) == expected, 'planned IDs differ from independent expected')
+    require(set(narrow) == set(planned_ids) and set(wide) == expected and len(selected) == len(planned_ids), 'actual IDs differ from planned or expected')
     for name in ('broad', 'selected', 'pg', 'restore-disabled'):
         execution = json.loads((E / (name + '-execution.json')).read_text(encoding='utf-8'))
         require(execution['sha'] == coords['candidate_sha'], 'test SHA mismatch')

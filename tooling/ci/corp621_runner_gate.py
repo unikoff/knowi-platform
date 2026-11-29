@@ -26,15 +26,25 @@ EXPERIMENTAL_HEADS = {
     'codex/cicd-sprint18-e-analytics-negative': 'analytics-telemetry',
 }
 
+RETRY_PROFILES = {
+    'codex/cicd-sprint18-e-core-retry': 'core-notifications',
+    'codex/cicd-sprint18-e-web-negative': 'web-operation-row',
+    'codex/cicd-sprint18-e-analytics-retry': 'analytics-telemetry',
+    'codex/cicd-sprint18-e-analytics-negative-retry': 'analytics-telemetry',
+}
+
 
 def experimental_profile(env):
     """Opt in only for explicitly reviewed same-repository PR branch pairs."""
     repository = env.get('GITHUB_REPOSITORY', '')
     if (env.get('GITHUB_EVENT_NAME') != 'pull_request' or not repository
-            or env.get('PR_HEAD_REPOSITORY') != repository
-            or env.get('PR_BASE_REF') != EXPERIMENTAL_BASE):
+            or env.get('PR_HEAD_REPOSITORY') != repository):
         return None
-    return EXPERIMENTAL_HEADS.get(env.get('PR_HEAD_REF'))
+    profiles = {
+        EXPERIMENTAL_BASE: EXPERIMENTAL_HEADS,
+        'codex/cicd-sprint18-e-retry-base': RETRY_PROFILES,
+    }
+    return profiles.get(env.get('PR_BASE_REF'), {}).get(env.get('PR_HEAD_REF'))
 
 
 def strict_object(pairs):

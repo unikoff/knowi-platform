@@ -2,14 +2,14 @@ name: Sprint 18 Core E evidence
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [codex/cicd-sprint18-e-base]
+    branches: [codex/cicd-sprint18-e-retry-base]
     paths:
       - services/core-api/pymentor_core/modules/notifications/policy.py
 permissions:
   contents: read
 jobs:
   core-e:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-retry'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -68,7 +68,7 @@ jobs:
           CANDIDATE_FILE: ${{ runner.temp }}/meta/coordinates.json
         run: |
           export CANDIDATE_SHA="$(python -c 'import json,os; print(json.load(open(os.environ["CANDIDATE_FILE"]))["candidate_sha"])')"
-          python -B tooling/ci/core_e_wide.py --group '${{ matrix.profile }}' --output "$RUNNER_TEMP/raw"
+          python -B -m tooling.ci.core_e_wide --group '${{ matrix.profile }}' --output "$RUNNER_TEMP/raw"
       - name: Retain actual reports and raw events
         if: always()
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
@@ -85,7 +85,7 @@ jobs:
     env:
       CORE_E_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     needs: core-e
-    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core'
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.ref == 'codex/cicd-sprint18-e-core-retry'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

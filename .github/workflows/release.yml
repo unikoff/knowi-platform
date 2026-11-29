@@ -87,7 +87,6 @@ jobs:
     # A fixture-only diagnostic: it neither selects jobs nor gates publication.
     needs: plan
     if: ${{ !cancelled() && github.event_name == 'pull_request' && startsWith(github.base_ref, 'codex/cicd-sprint18-') && github.event.pull_request.head.repo.full_name == github.repository && needs.plan.outputs.experimental_profile == '' }}
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
