@@ -94,7 +94,7 @@ class ActivityReportPeriod(Contract):
 class ActivityLifetimeSnapshot(ActivityReportPeriod):
     course_id: Identifier
     status: Literal["ok"] = "ok"
-    quality: Literal["complete", "unknown"]
+    quality: Literal["complete", "partial", "unknown"]
     as_of: AwareTime | None
     totals: ActivityValues
 

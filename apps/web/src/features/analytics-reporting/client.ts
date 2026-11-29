@@ -153,7 +153,8 @@ function validCalendarDelta(result: unknown): result is CalendarActivityDelta {
   if (!object(result) || !revision(result.history_generation) || !(result.as_of === null || timestamp(result.as_of))
       || !Array.isArray(result.reused_dates) || result.reused_dates.length > 28 || !result.reused_dates.every(date)
       || !Array.isArray(result.revisions) || result.revisions.length > 28 || !Array.isArray(result.daily) || result.daily.length > 31) return false;
-  return readMeasurementWindow(result) !== null
+  return (result.quality === undefined || result.quality === "partial" || result.quality === "unknown")
+    && readMeasurementWindow(result) !== null
     && result.revisions.every(item => object(item) && date(item.date) && (item.token === null || revision(item.token)))
     && result.daily.every(item => object(item) && date(item.date) && values(item) && item.unique_visitors <= 1);
 }

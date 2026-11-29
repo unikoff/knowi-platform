@@ -76,7 +76,7 @@ SELECT EXISTS (SELECT FROM analytics.subject_fences
 
 _DAY_VERSIONS = text(f"""
 SELECT c.activity_date,
-       array_agg(ARRAY[c.slot_no::bigint,coalesce(c.report_revision,0),c.report_change_generation]
+       array_agg(ARRAY[c.slot_no::text,coalesce(c.report_revision,0)::text,c.report_change_generation::text,c.phase]
                  ORDER BY c.slot_no) AS versions
 FROM analytics.student_activity_window_control c
 WHERE c.student_id=:actor AND {_WINDOW_RANGE}
@@ -121,10 +121,26 @@ precheck AS MATERIALIZED (
       WHEN (SELECT count(*) FROM controls)>=:window_limit THEN 'limit'
       WHEN (SELECT count(*) FROM payloads)>=:window_limit THEN 'limit'
       WHEN EXISTS (SELECT FROM payloads w LEFT JOIN controls c USING(student_id,activity_date,slot_no)
-                   WHERE c.revision IS DISTINCT FROM w.revision)
-           OR EXISTS (SELECT FROM controls WHERE phase='incomplete_coverage') THEN 'unavailable'
+                   WHERE c.revision IS DISTINCT FROM w.revision) THEN 'unavailable'
       WHEN EXISTS (SELECT FROM controls WHERE ready IS NOT TRUE) THEN 'pending'
-    END AS error
+      WHEN EXISTS (SELECT FROM controls c LEFT JOIN payloads w USING(student_id,activity_date,slot_no)
+                   WHERE c.phase='incomplete_coverage' AND (w.revision IS NULL OR c.revision IS NULL))
+           THEN 'unavailable'
+    END AS error,
+    EXISTS (
+      SELECT FROM controls c JOIN payloads w USING(student_id,activity_date,slot_no)
+      WHERE c.phase='incomplete_coverage' AND (
+        (:all_courses AND CAST(:lesson_id AS text) IS NULL)
+        OR EXISTS (SELECT FROM jsonb_to_recordset(w.stats)
+                   s(course_id text,lesson_id text,tool_id text,active_ms int)
+                   WHERE s.tool_id IN ('theory','practice') AND s.course_id IS NOT NULL AND s.lesson_id IS NOT NULL
+                     AND (:all_courses OR s.course_id=ANY(CAST(:courses AS text[])))
+                     AND (CAST(:lesson_id AS text) IS NULL OR s.lesson_id=:lesson_id))
+        OR EXISTS (SELECT FROM analytics.student_activity_presence p
+                   WHERE p.subject_ref=c.student_id AND p.activity_date=c.activity_date AND p.slot_no=c.slot_no
+                     AND {_VISIT_RANGE})
+      )
+    ) AS partial
 ),
 observations AS (
     SELECT p.activity_date,p.subject_ref,p.course_id,p.lesson_id,true AS visited,
@@ -152,7 +168,7 @@ rollups AS (
     FROM observations
     GROUP BY GROUPING SETS ({','.join(grouping_sets)})
 )
-SELECT r.*,p.error
+SELECT r.*,p.error,p.partial
 FROM rollups r CROSS JOIN precheck p
 WHERE r.g_lesson=1 OR r.lesson IS NOT NULL
 ORDER BY g_day DESC,day,g_course DESC,course COLLATE "C",g_lesson DESC,lesson COLLATE "C"
@@ -265,7 +281,7 @@ class PostgresStudentWindowReport:
         return {
             "history_generation": generation, "revisions": revisions, "reused_dates": sorted(reused),
             "daily": [row for row in snapshot["daily"] if row["date"].isoformat() not in reused],
-            "as_of": snapshot["confirmed_as_of"],
+            "as_of": snapshot["confirmed_as_of"], "quality": snapshot["quality"],
             **{key: snapshot[key] for key in ActivityReportPeriod.model_fields},
         }
 
@@ -341,7 +357,7 @@ class PostgresStudentWindowReport:
             if len(breakdown) > MAX_BREAKDOWN_ROWS:
                 raise ReportLimitExceeded()
             values = {
-                "course_id": scope.course_id, "quality": "unknown", "totals": totals,
+                "course_id": scope.course_id, "quality": "partial" if rows[0]["partial"] else "unknown", "totals": totals,
                 "as_of": period.confirmed_as_of if totals["unique_visitors"] else None, **period.as_dict(),
             }
             if include_daily:

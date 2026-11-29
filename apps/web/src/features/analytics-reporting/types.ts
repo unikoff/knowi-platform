@@ -23,6 +23,7 @@ export type ActivityDetailsFilters = ActivityReportFilters & { offset?: number; 
 export type CalendarRevision = {date: string; token: string};
 export type CalendarValidators = {known_generation: string | null; known_revisions: CalendarRevision[]};
 export type CalendarActivityDelta = Partial<MeasurementWindow> & {
+  quality?: "partial" | "unknown";
   history_generation: string;
   revisions: {date: string; token: string | null}[];
   reused_dates: string[];

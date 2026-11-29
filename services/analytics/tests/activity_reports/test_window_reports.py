@@ -288,3 +288,67 @@ def test_windows_http_intervals_presence_acl_and_late_delta(window_query_databas
             assert client.get(PATH, params=interval, headers=headers).status_code == 403
         finally:
             client.portal.call(database.close)
+
+
+def test_certified_incomplete_windows_are_scoped_and_partial(window_query_database):
+    owner, database = window_query_database
+    today = owner.execute("SELECT (statement_timestamp() AT TIME ZONE 'Europe/Moscow')::date").fetchone()[0]
+    day = today - timedelta(days=4)
+    owner.execute("""UPDATE analytics.student_activity_readiness
+                     SET source_scan_complete=true,identities_rotated=true,source_ready=true""")
+    _window(owner, USER, day, 41, 300_000, phase="incomplete_coverage")
+    _presence(owner, USER, day, 41, "later")
+    app, token = make_app(courses=("backend", "other", "later"))
+    app.include_router(measured_router)
+    app.state.activity_reports = PostgresStudentWindowReport(database, None)
+    headers = {"Authorization": f"Bearer {token}"}
+    interval = {"course_id": "backend", "from_time": _at_moscow(day, 10).isoformat(),
+                "to_time": _at_moscow(day, 10, 15).isoformat()}
+    history = {"course_id": "backend", "from_time": _at_moscow(day).isoformat(),
+               "to_time": _at_moscow(today).isoformat(), "known_generation": None, "known_revisions": []}
+    with TestClient(app) as client:
+        try:
+            report = client.get(PATH, params=interval, headers=headers)
+            assert report.status_code == 200, report.text
+            assert report.json()["quality"] == "partial" and report.json()["totals"]["active_ms"] == 300_000
+            unrelated = client.get(PATH, params={**interval, "course_id": "other"}, headers=headers)
+            assert unrelated.status_code == 200 and unrelated.json()["quality"] == "unknown"
+            zero = client.get(PATH, params={**interval, "course_id": "later"}, headers=headers).json()
+            assert zero["status"] == "ok" and zero["quality"] == "partial" and zero["totals"]["active_ms"] == 0
+            measured = client.get("/api/analytics/reports/measured-calendar",
+                                  params={"year": day.year, "month": day.month, "course_id": "backend"}, headers=headers)
+            assert measured.status_code == 200 and measured.json()["coverage"] == "partial"
+            outline = client.post(PATH + "/outline/lifetime", json={
+                "course_id": "backend", "chapters": [{"chapter_id": "chapter", "lesson_ids": ["lesson-a"]}],
+            }, headers=headers)
+            assert outline.status_code == 200, outline.text
+            assert outline.json()["quality"] == "partial" and outline.json()["lessons"][0]["active_ms"] == 300_000
+            lesson = client.get(PATH, params={**interval, "lesson_id": "lesson-a"}, headers=headers)
+            assert lesson.status_code == 200 and lesson.json()["quality"] == "partial"
+            assert client.get(PATH, params={**interval, "subject_ref": str(OTHER)}, headers=headers).status_code == 403
+            verifier = app.state.grant_verifier
+            admin, admin_token = make_app(role="admin", subject=OTHER, courses=(), global_read=True)
+            app.state.grant_verifier = admin.state.grant_verifier
+            detail = client.get(PATH + "/details", params=interval,
+                                headers={"Authorization": f"Bearer {admin_token}"})
+            assert detail.status_code == 200 and detail.json()["report"]["quality"] == "partial"
+            assert detail.json()["report"]["totals"]["active_ms"] == 300_000
+            app.state.grant_verifier = verifier
+            cold = client.post(PATH + "/calendar", json=history, headers=headers).json()
+            assert cold["quality"] == "partial"
+            known = {**history, "known_generation": cold["history_generation"], "known_revisions": cold["revisions"]}
+            warm = client.post(PATH + "/calendar", json=known, headers=headers).json()
+            assert warm["quality"] == "partial" and day.isoformat() in warm["reused_dates"]
+            owner.execute("""UPDATE analytics.student_activity_window_control SET phase='verified'
+                             WHERE student_id=%s AND activity_date=%s AND slot_no=41""", (USER, day))
+            changed = client.post(PATH + "/calendar", json=known, headers=headers).json()
+            assert changed["quality"] == "unknown" and day.isoformat() not in changed["reused_dates"]
+            owner.execute("""UPDATE analytics.student_activity_window_control
+                             SET phase='incomplete_coverage',change_generation=change_generation+1
+                             WHERE student_id=%s AND activity_date=%s AND slot_no=41""", (USER, day))
+            assert client.get(PATH, params=interval, headers=headers).status_code == 503
+            owner.execute("""UPDATE analytics.student_activity_window_control SET report_ready=false
+                             WHERE student_id=%s AND activity_date=%s AND slot_no=41""", (USER, day))
+            assert client.get(PATH, params=interval, headers=headers).status_code == 503
+        finally:
+            client.portal.call(database.close)

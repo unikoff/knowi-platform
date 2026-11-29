@@ -258,3 +258,75 @@ def test_course_windows_keep_visits_cohorts_quarter_edges_and_access(course_wind
             await db.close()
 
     asyncio.run(run())
+
+
+def test_study_time_certified_incomplete_history_keeps_proofs_and_cohorts(course_window_target):
+    data, name, urls = course_window_target
+    actor, learner = uuid4(), uuid4()
+    day = datetime.now(MOSCOW).date() - timedelta(days=2)
+    start = datetime.combine(day, time.min, MOSCOW).astimezone(timezone.utc)
+    cutoff = start + timedelta(hours=12)
+    request = CourseStudyTimeAggregation(at=cutoff, nonce=NONCE, operation="aggregate",
+        active_subscriptions=[], inactive_subscriptions=[_digest(learner)], excluded_subjects=[_digest(actor)])
+    discovery = CourseVisitorDiscovery(at=cutoff, nonce=NONCE, operation="discover")
+    with connect(data, name) as connection:
+        _seed(connection, actor, learner, day, start)
+        with connection.transaction(), connection.cursor() as cursor:
+            for slot in range(43, 48):
+                key = (learner, day, slot)
+                cursor.execute("""INSERT INTO analytics.student_activity_window_control
+                    (student_id,activity_date,slot_no,revision,phase)
+                    VALUES (%s,%s,%s,1,'incomplete_coverage')""", key)
+                cursor.execute("""INSERT INTO analytics.student_activity_windows
+                    (student_id,activity_date,slot_no,stats,revision) VALUES (%s,%s,%s,%s,1)""",
+                    (*key, Jsonb([{"tool_id": "theory", "course_id": "course-b", "lesson_id": "winner", "active_ms": 1000 * slot}])))
+                cursor.execute("""INSERT INTO analytics.student_activity_presence
+                    (subject_ref,activity_date,slot_no,course_id,lesson_id,first_confirmed_at)
+                    VALUES (%s,%s,%s,'course-b','winner',%s)""", (*key, start + timedelta(hours=10)))
+                cursor.execute("""UPDATE analytics.student_activity_window_control SET report_ready=TRUE
+                    WHERE (student_id,activity_date,slot_no)=(%s,%s,%s)""", key)
+
+    async def run():
+        db = Database(Settings(database_url=urls["query"]))
+        async def guard(_session):
+            return None
+        db.transaction_guard = guard
+        reports = PostgresCourseWindowReports(db)
+        grant = _grant(actor, "course-b", study=True)
+        try:
+            candidates = await reports.read_study_time(grant, discovery)
+            assert candidates.subject_digests == sorted([_digest(learner), _digest(actor)])
+            report = await reports.read_study_time(grant, request)
+            assert report.historical_coverage_partial is True
+            assert report.current_slot_partial is False
+            assert report.daily[-1].without_subscription.model_dump() == {
+                "active_ms": 180_000 + sum(1000 * slot for slot in range(43, 48)), "learners": 1,
+            }
+            assert report.daily[-1].with_subscription is None
+            assert report.model_dump(mode="json")["historical_coverage_partial"] is True
+            for update in (
+                "report_ready=FALSE", "change_generation=change_generation+1", "phase='pending_reconciliation'",
+            ):
+                with connect(data, name) as connection:
+                    connection.execute(f"""UPDATE analytics.student_activity_window_control SET {update}
+                        WHERE student_id=%s AND activity_date=%s AND slot_no=43""", (learner, day))
+                with pytest.raises(ProjectionUnavailable):
+                    await reports.read_study_time(grant, request)
+                with connect(data, name) as connection:
+                    connection.execute("""UPDATE analytics.student_activity_window_control
+                        SET phase='incomplete_coverage',change_generation=0,report_ready=TRUE
+                        WHERE student_id=%s AND activity_date=%s AND slot_no=43""", (learner, day))
+            with connect(data, name) as connection:
+                connection.execute("""UPDATE analytics.student_activity_windows SET revision=2
+                    WHERE student_id=%s AND activity_date=%s AND slot_no=43""", (learner, day))
+            with pytest.raises(ProjectionUnavailable):
+                await reports.read_study_time(grant, request)
+            with connect(data, name) as connection:
+                connection.execute("""UPDATE analytics.student_activity_windows SET revision=1
+                    WHERE student_id=%s AND activity_date=%s AND slot_no=43""", (learner, day))
+                connection.execute("UPDATE analytics.student_activity_readiness SET source_ready=FALSE WHERE singleton")
+            with pytest.raises(ProjectionUnavailable):
+                await reports.read_study_time(grant, request)
+        finally:
+            await db.close()
+    asyncio.run(run())

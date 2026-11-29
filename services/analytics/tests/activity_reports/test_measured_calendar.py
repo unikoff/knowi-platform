@@ -139,3 +139,13 @@ def test_unqualified_read_keeps_signed_courses_and_self_subject(monkeypatch):
     other = query.model_copy(update={"subject_ref": uuid4()})
     with pytest.raises(AuthorizationError):
         asyncio.run(report.read_activity(grant, other))
+
+
+
+@pytest.mark.parametrize("partial_index", [0, 1])
+def test_partial_quality_is_preserved_from_month_or_recent(partial_index):
+    snapshots = [snapshot(), snapshot()]
+    snapshots[partial_index]["quality"] = "partial"
+    result = asyncio.run(read_measured_calendar(Store(snapshots), None, 2026, 11,
+                         now=datetime(2026, 11, 17, 12, tzinfo=timezone.utc)))
+    assert result["coverage"] == "partial"

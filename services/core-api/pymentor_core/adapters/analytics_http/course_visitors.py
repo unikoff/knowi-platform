@@ -70,8 +70,9 @@ class CourseStudyTimeClient(_CourseCohortClient):
     async def read(self, *, course_id, today, body, grant):
         data = await self._request(body=body, grant=grant, max_bytes=10_240)
         base_fields = {"course_id", "quality", "daily"}
-        if (not isinstance(data, dict) or data.keys() not in (base_fields, base_fields | _TIME_FIELDS)
+        if (not isinstance(data, dict) or set(data) - {"historical_coverage_partial"} not in (base_fields, base_fields | _TIME_FIELDS)
                 or data["course_id"] != course_id or data["quality"] != "unknown"
+                or ("historical_coverage_partial" in data and type(data["historical_coverage_partial"]) is not bool)
                 or not isinstance(data["daily"], list) or len(data["daily"]) != 30):
             raise ValueError("invalid course study time report")
 
@@ -103,4 +104,5 @@ class CourseStudyTimeClient(_CourseCohortClient):
                         or type(value["active_ms"]) is not int
                         or not value["learners"] <= value["active_ms"] <= value["learners"] * 86_400_000):
                     raise ValueError("invalid course study time observation")
-        return {"status": "available", "quality": "unknown", "daily": data["daily"], **window_period}
+        historical_coverage = {key: data[key] for key in ("historical_coverage_partial",) if key in data}
+        return {"status": "available", "quality": "unknown", "daily": data["daily"], **window_period, **historical_coverage}

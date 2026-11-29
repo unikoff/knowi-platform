@@ -275,3 +275,17 @@ test("study time reads the exact course and actor without caching and rejects mi
     headers: new Headers({ "content-type": "application/json" }), json: async () => { controller.abort(); return timeReport; } }));
   await assert.rejects(fetchTime(controller.signal), { name: "AbortError" });
 });
+
+test("historic partial coverage is shown only for the study-time period and preserves confirmed values", async t => {
+  const partial = {...timeReport, historical_coverage_partial: true};
+  const mock = t.mock.method(globalThis, "fetch", async () => jsonResponse(partial));
+  assert.deepEqual(await fetchTime(new AbortController().signal), partial);
+  const html = render({}, {metric: "studyTime", studyTimeView: partial});
+  assert.match(html, /Исторические данные за этот период неполные\. Показано подтверждённое время\./);
+  assert.match(html, /1 ч 8 мин/);
+  assert.doesNotMatch(render({}, {metric: "studyTime", studyTimeView: timeReport}), /Исторические данные за этот период неполные/);
+  assert.doesNotMatch(render({}, {metric: "studyTime", studyTimeView: {...timeReport, historical_coverage_partial: false}}), /Исторические данные за этот период неполные/);
+  assert.doesNotMatch(render({}, {metric: "visits", studyTimeView: partial}), /Исторические данные за этот период неполные/);
+  mock.mock.mockImplementationOnce(async () => jsonResponse({...timeReport, historical_coverage_partial: "true"}));
+  assert.deepEqual(await fetchTime(new AbortController().signal), {status: "error"});
+});

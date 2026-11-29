@@ -129,11 +129,12 @@ _WINDOW_RANGE = """
     AND (activity_date + (slot_no - 1) * interval '15 minutes') AT TIME ZONE 'Europe/Moscow'
         < date_trunc('milliseconds', statement_timestamp())
 """
-_PUBLISHED = """c.report_ready AND c.phase <> 'incomplete_coverage'
+_PUBLISHED = """c.report_ready AND c.phase <> 'pending_reconciliation'
     AND c.report_revision IS NOT DISTINCT FROM c.revision AND c.report_change_generation = c.change_generation"""
 _WINDOW_PARTS = f"""
     SELECT w.student_id AS subject_ref, w.activity_date AS local_day, v.active_ms,
-           ({_PUBLISHED}) AND c.revision = w.revision AS ready
+           ({_PUBLISHED}) AND c.revision = w.revision AS ready,
+           c.phase = 'incomplete_coverage' AS historical_coverage_partial
     FROM analytics.student_activity_windows w
     JOIN analytics.student_activity_window_control c USING (student_id, activity_date, slot_no)
     LEFT JOIN analytics.subject_fences f ON f.subject_ref = w.student_id
@@ -151,8 +152,24 @@ _WINDOW_STUDY_CANDIDATES = text("""
 _UNPROVEN_WINDOW_PRESENCE = f"""
     SELECT 1 FROM analytics.student_activity_window_control c
     LEFT JOIN analytics.subject_fences f ON f.subject_ref = c.student_id
-    WHERE ({_PUBLISHED}) IS NOT TRUE
+    WHERE (({_PUBLISHED}) IS NOT TRUE OR (c.revision IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM analytics.student_activity_windows w
+        WHERE (w.student_id, w.activity_date, w.slot_no, w.revision)
+            = (c.student_id, c.activity_date, c.slot_no, c.revision)
+    )))
       AND f.deleted IS DISTINCT FROM TRUE
+""" + _WINDOW_RANGE + """
+      AND EXISTS (
+        SELECT 1 FROM analytics.student_activity_presence p
+        WHERE (p.subject_ref, p.activity_date, p.slot_no) = (c.student_id, c.activity_date, c.slot_no)
+          AND p.course_id = :course AND p.lesson_id IS NOT NULL
+          AND p.first_confirmed_at <= date_trunc('milliseconds', statement_timestamp())
+      )
+"""
+_PARTIAL_WINDOW_PRESENCE = """
+    SELECT 1 FROM analytics.student_activity_window_control c
+    LEFT JOIN analytics.subject_fences f ON f.subject_ref = c.student_id
+    WHERE c.phase = 'incomplete_coverage' AND f.deleted IS DISTINCT FROM TRUE
 """ + _WINDOW_RANGE + """
       AND EXISTS (
         SELECT 1 FROM analytics.student_activity_presence p
@@ -184,7 +201,11 @@ learner_days AS MATERIALIZED (
     WHERE error IS NULL
     GROUP BY subject_ref, local_day
 )
-""" + _COHORT_TOTALS)
+""" + _COHORT_TOTALS.replace(
+    'FROM membership_check m CROSS JOIN daily',
+    ", (EXISTS (SELECT 1 FROM window_parts WHERE historical_coverage_partial) OR EXISTS ("
+    + _PARTIAL_WINDOW_PRESENCE + ")) AS historical_coverage_partial\nFROM membership_check m CROSS JOIN daily",
+))
 
 
 async def read_course_study_time(activity_reports, grant, request):
@@ -238,6 +259,7 @@ async def read_window_course_study_time(database, grant, request):
             period = effective_window_period(start, request.at, row["confirmed_as_of"])
             return _daily_report(grant.course_id, first, row["daily"], period={
                 "from_time": start, "to_time": request.at, **period.as_dict(),
+                "historical_coverage_partial": row["historical_coverage_partial"],
             })
         except (ValueError, TypeError, KeyError):
             raise ProjectionUnavailable() from None

@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from datetime import date, datetime, timedelta, timezone as dt_timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -70,6 +70,7 @@ class CalendarRevisionOutput(Contract):
 
 
 class CalendarResponse(ActivityReportPeriod):
+    quality: Literal["complete", "partial", "unknown"] | None = None
     history_generation: str
     revisions: list[CalendarRevisionOutput]
     reused_dates: list[date]

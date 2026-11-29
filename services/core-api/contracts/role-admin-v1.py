@@ -313,6 +313,7 @@ class AvailableCourseStudyTime(DTO):
     effective_to_time: AwareDatetime | None = None
     current_slot_partial: bool | None = None
     confirmed_as_of: AwareDatetime | None = None
+    historical_coverage_partial: Annotated[bool, Field(strict=True)] = False
 
 
 class UnavailableCourseStudyTime(DTO):

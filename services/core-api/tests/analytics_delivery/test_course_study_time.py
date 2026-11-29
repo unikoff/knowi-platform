@@ -27,6 +27,10 @@ from pymentor_core.modules.identity.activity_policy import MOSCOW_TZ
 @pytest.mark.parametrize("scenario, status, expected_calls", [
     ("success", 200, ["discover", "aggregate"]),
     ("window_success", 200, ["discover", "aggregate"]),
+    ("window_partial_true", 200, ["discover", "aggregate"]),
+    ("window_partial_false", 200, ["discover", "aggregate"]),
+    ("window_partial_invalid", 200, ["discover", "aggregate"]),
+    ("window_extra_field", 200, ["discover", "aggregate"]),
     ("window_metadata_missing", 200, ["discover", "aggregate"]),
     ("window_wrong_echo", 200, ["discover", "aggregate"]),
     ("old_query", 200, ["discover"]),
@@ -102,7 +106,8 @@ def test_course_study_time_http_scope_and_observations(monkeypatch, scenario, st
             if scenario == "invalid_stats":
                 daily[-1]["without_subscription"]["learners"] = 2
             data = {"course_id": "backend", "quality": "unknown", "daily": daily}
-            if scenario in {"window_success", "window_wrong_echo"}:
+            if scenario in {"window_success", "window_wrong_echo", "window_partial_true", "window_partial_false",
+                            "window_partial_invalid", "window_extra_field"}:
                 start = datetime.combine(today - timedelta(days=29), time.min, MOSCOW_TZ).astimezone(timezone.utc)
                 to_time = at + timedelta(seconds=1) if scenario == "window_wrong_echo" else at
                 window_metadata.update(
@@ -111,6 +116,14 @@ def test_course_study_time_http_scope_and_observations(monkeypatch, scenario, st
                     confirmed_as_of=at.isoformat(),
                 )
                 data.update(window_metadata)
+            if scenario == "window_partial_true":
+                data["historical_coverage_partial"] = True
+            elif scenario == "window_partial_false":
+                data["historical_coverage_partial"] = False
+            elif scenario == "window_partial_invalid":
+                data["historical_coverage_partial"] = "true"
+            elif scenario == "window_extra_field":
+                data["unexpected"] = True
         return httpx.Response(200, stream=httpx.ByteStream(json.dumps(data).encode()))
 
     monkeypatch.setattr(role_admin_router, "request_principal", request_principal)
@@ -141,7 +154,7 @@ def test_course_study_time_http_scope_and_observations(monkeypatch, scenario, st
     assert response.status_code == status and signed_requests == expected_calls
     assert response.headers["Cache-Control"] == "no-store"
     data = response.json()
-    if scenario in {"success", "window_success"}:
+    if scenario in {"success", "window_success", "window_partial_true", "window_partial_false"}:
         assert data["status"] == "available" and data["quality"] == "unknown" and len(data["daily"]) == 30
         assert data["daily"][0]["with_subscription"] is None
         assert data["daily"][0]["without_subscription"] is None
@@ -152,6 +165,10 @@ def test_course_study_time_http_scope_and_observations(monkeypatch, scenario, st
         else:
             for field, expected in window_metadata.items():
                 assert data[field] == (expected.replace("+00:00", "Z") if isinstance(expected, str) else expected)
+        if scenario in {"window_partial_true", "window_partial_false"}:
+            assert data["historical_coverage_partial"] is (scenario == "window_partial_true")
+        else:
+            assert "historical_coverage_partial" not in data
     elif status == 200:
         assert data == {"status": "unavailable", "quality": "unknown", "daily": []}
     else:

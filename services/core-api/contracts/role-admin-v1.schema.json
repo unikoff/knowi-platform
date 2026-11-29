@@ -197,6 +197,11 @@
           ],
           "default": null,
           "title": "Confirmed As Of"
+        },
+        "historical_coverage_partial": {
+          "default": false,
+          "title": "Historical Coverage Partial",
+          "type": "boolean"
         }
       },
       "required": [

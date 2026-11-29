@@ -56,7 +56,8 @@ def test_scoped_student_report_and_exact_allowlist(monkeypatch):
         assert args["body"] is None and args["verify"] == "pinned-mtls"
         response = client.post(gateway.PREFIX + "/outline/lifetime/student", content=b'{"course_id":"backend"}',
                                headers={**headers, "Content-Type": "application/json"})
-        assert response.status_code == 200 and calls[-1][2]["body"] == b'{"course_id":"backend"}'
+        assert response.status_code == 200 and response.json()["quality"] == "partial"
+        assert calls[-1][2]["body"] == b'{"course_id":"backend"}'
         assert client.get(gateway.PREFIX + "/unknown", headers=headers).status_code == 404
         assert client.post(gateway.PREFIX, headers=headers).status_code == 405
         assert client.get(gateway.PREFIX, headers={"Authorization": "Basic abc"}).status_code == 401

@@ -34,7 +34,8 @@ async def read_measured_calendar(store, grant, year: int, month: int, *, now: da
     # An absent observed day is not proof of inactivity or source freshness.
     times = (monthly["as_of"], recent["as_of"])
     result = {"days": days, "current_streak": streak or None, "streak_is_lower_bound": bool(streak),
-              "coverage": "unknown", "as_of": min(times) if all(times) else None}
+              "coverage": "partial" if any(s.get("quality") == "partial" for s in (monthly, recent)) else "unknown",
+              "as_of": min(times) if all(times) else None}
     result.update({key: monthly[key] for key in ActivityReportPeriod.model_fields if key in monthly})
     if course_id is not None:
         result["course_id"] = course_id

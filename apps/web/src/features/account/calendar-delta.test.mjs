@@ -62,3 +62,15 @@ test("a day cannot be reused after a restore, with a different revision, or with
   assert.equal(mergeCalendarDelta(delta, range, dates, closed, [], generation), null);
   assert.equal(mergeCalendarDelta({...delta, reused_dates: [dates[2]]}, range, dates, closed, saved, generation), null);
 });
+
+test("coverage comes from every delta response, including reused days, and is not cached", () => {
+  const partial = mergeCalendarDelta({...delta, quality: "partial"}, range, dates, closed, saved, generation);
+  const unknown = mergeCalendarDelta({...delta, quality: "unknown"}, range, dates, closed, saved, generation);
+  const legacy = mergeCalendarDelta(delta, range, dates, closed, saved, generation);
+  assert.equal(partial.report.quality, "partial");
+  assert.equal(unknown.report.quality, "unknown");
+  assert.equal(legacy.report.quality, "unknown");
+  assert.deepEqual(partial.report.totals, unknown.report.totals);
+  assert.deepEqual(partial.rows, unknown.rows);
+  assert.equal(adapter.courseSnapshot(partial.report, range, dates).quality, "partial");
+});

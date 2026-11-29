@@ -145,7 +145,8 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
         if windows:
             start = datetime.combine(rows[0]["date"], datetime.min.time(), MOSCOW).astimezone(timezone.utc)
             return CourseWindowStudyTimeReport(course_id=grant.course_id, daily=rows,
-                from_time=start, to_time=snapshot.at, **effective_window_period(start, snapshot.at, now).as_dict())
+                from_time=start, to_time=snapshot.at, historical_coverage_partial=True,
+                **effective_window_period(start, snapshot.at, now).as_dict())
         return CourseStudyTimeReport(course_id=grant.course_id, daily=rows)
 
     monkeypatch.setattr(api, "read_course_study_time", study)
@@ -184,6 +185,7 @@ def test_course_study_time_uses_its_own_signed_capability_and_preserves_old_wire
                 assert datetime.fromisoformat(valid.json()["to_time"]) == now
                 assert datetime.fromisoformat(valid.json()["confirmed_as_of"]) == now
                 assert "current_slot_partial" in valid.json()
+                assert valid.json()["historical_coverage_partial"] is True
             else:
                 assert set(valid.json()) == {"course_id", "quality", "daily"}
             discovery = await post({**scope, "operation": "discover"})

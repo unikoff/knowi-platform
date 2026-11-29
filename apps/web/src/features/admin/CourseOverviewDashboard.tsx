@@ -406,6 +406,7 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
               ))}
             </div>}
           </div>
+          {isStudyTime && studyTime.view.status === "available" && studyTime.view.historical_coverage_partial && <p className="admin-note">Исторические данные за этот период неполные. Показано подтверждённое время.</p>}
           {isStudyTime && studyTime.view.status === "available" && <MeasurementWindowNote report={studyTime.view.measurementWindow} className="admin-note" />}
           {historicalTime > 0 && <p className="admin-note">Условное время по истории завершений {formatDuration(historicalTime)}</p>}
           {daily.length > 0 ? (

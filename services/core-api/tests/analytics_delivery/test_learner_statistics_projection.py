@@ -200,5 +200,11 @@ def test_measured_calendar_accepts_the_observed_month_and_rejects_wrong_window_m
                       current_slot_partial=True, confirmed_as_of="2026-11-20T07:10:00Z")
         response = client.get(path)
         assert response.status_code == 200 and response.json() == report
+        report["coverage"] = "partial"
+        response = client.get(path)
+        assert response.status_code == 200 and response.json() == report
+        report["current_streak"] = 0
+        assert client.get(path).status_code == 503
+        report["current_streak"] = None
         report["current_slot_partial"] = False
         assert client.get(path).status_code == 503

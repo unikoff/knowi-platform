@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {createServer} from "vite";
 const vite = await createServer({configFile: false, optimizeDeps: {noDiscovery:true, include:[]}, server: {middlewareMode:true}});
-const {fetchActivityReport, fetchActivityDetails, fetchActivityChapters, fetchActivityOutline, fetchLifetimeActivityOutline,
+const {fetchCalendarActivityReport, fetchActivityReport, fetchActivityDetails, fetchActivityChapters, fetchActivityOutline, fetchLifetimeActivityOutline,
   fetchStudentActivityReport, fetchStudentLifetimeActivityOutline, AnalyticsReportError} = await vite.ssrLoadModule("/src/features/analytics-reporting/client.ts");
 test.after(async () => {await vite.close();});
 const filters = {from_time:"2026-11-15T21:00:00.000Z", to_time:"2026-11-16T21:00:00.000Z", course_id:"backend"};
@@ -348,4 +348,25 @@ test("outline accepts explicit empty measurements and stops a changed identity b
     await assert.rejects(fetchActivityOutline(outlineInput,actor),e=>e.kind==="denied");
     assert.equal(count,1);
   } finally {globalThis.fetch=original;}
+});
+
+test("calendar delta accepts optional current partial coverage and rejects invalid quality", async () => {
+  const original = globalThis.fetch;
+  const delta = {history_generation: "a".repeat(64), revisions: [], reused_dates: [], daily: [], as_of: null};
+  const read = async payload => {
+    let calls = 0;
+    globalThis.fetch = async () => ++calls === 1
+      ? new Response(JSON.stringify(grant), {status: 200, headers: {"Content-Type": "application/json", "X-Calendar-Session-Marker": "b".repeat(64)}})
+      : response(payload);
+    return fetchCalendarActivityReport(filters, actor, new AbortController().signal, async () => ({known_generation: null, known_revisions: []}));
+  };
+  try {
+    for (const quality of [undefined, "unknown", "partial"]) {
+      const payload = quality === undefined ? delta : {...delta, quality};
+      assert.deepEqual(await read(payload), payload);
+    }
+    for (const quality of [null, "complete", "bad", ["partial"]]) {
+      await assert.rejects(read({...delta, quality}), {kind: "invalid_response"});
+    }
+  } finally {globalThis.fetch = original;}
 });

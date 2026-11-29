@@ -131,3 +131,4 @@ class CourseWindowStudyTimeReport(CourseStudyTimeReport):
     effective_to_time: AwareTime
     current_slot_partial: bool
     confirmed_as_of: AwareTime
+    historical_coverage_partial: bool = False

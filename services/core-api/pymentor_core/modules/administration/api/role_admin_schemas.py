@@ -274,6 +274,7 @@ class AvailableCourseStudyTime(RequestedWindowReportMetadata, DTO):
     status: Literal['available']
     quality: Literal['unknown']
     daily: Annotated[list[CourseStudyTimeDay], Field(min_length=30, max_length=30)]
+    historical_coverage_partial: Annotated[bool, Field(strict=True)] = False
 
 
 class UnavailableCourseStudyTime(DTO):

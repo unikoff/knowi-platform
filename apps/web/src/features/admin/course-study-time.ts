@@ -16,7 +16,7 @@ export type CourseStudyTimeContext = {
   authRevision?: number;
 };
 
-type TimeReport = { status: "available"; quality: "unknown"; daily: StudyTimeDay[]; measurementWindow?: MeasurementWindow };
+type TimeReport = { status: "available"; quality: "unknown"; daily: StudyTimeDay[]; historical_coverage_partial?: boolean; measurementWindow?: MeasurementWindow };
 type TimeView = TimeReport | { status: "loading" | "unavailable" | "denied" | "error" };
 
 const apiPrefix = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/api`;
@@ -66,9 +66,9 @@ export async function fetchCourseStudyTime(courseId: string, actorRef: string, a
   if (payload.status === "unavailable" && payload.daily.length === 0) return unavailable;
   const measurementWindow = readMeasurementWindow(payload);
   const daily: unknown[] = payload.daily;
-  if (payload.status !== "available" || measurementWindow === null || daily.length !== 30 || !daily.every(isDay)) return { status: "error" };
+  if (payload.status !== "available" || measurementWindow === null || daily.length !== 30 || !daily.every(isDay) || (payload.historical_coverage_partial !== undefined && typeof payload.historical_coverage_partial !== "boolean")) return { status: "error" };
   return daily.every((day, index) => index === 0 || Date.parse(day.date) - Date.parse(daily[index - 1].date) === 86_400_000)
-    ? { status: "available", quality: "unknown", daily, ...(measurementWindow && { measurementWindow }) }
+    ? { status: "available", quality: "unknown", daily, ...(payload.historical_coverage_partial !== undefined && { historical_coverage_partial: payload.historical_coverage_partial }), ...(measurementWindow && { measurementWindow }) }
     : { status: "error" };
 }
 
