@@ -606,7 +606,7 @@
               "app": "frontend-progressive"
             },
             "annotations": {
-              "pymentor.io/source-revision": "d6390668961b4b218f0c29de11c9817c28e99644",
+              "pymentor.io/source-revision": "5ece6b5baafe545a83041d6bf8361ce70188f3e7",
               "pymentor.io/ownership-check": "20261109"
             }
           },
@@ -646,7 +646,7 @@
                 "env": [
                   {
                     "name": "PYMENTOR_RELEASE_REVISION",
-                    "value": "d6390668961b4b218f0c29de11c9817c28e99644"
+                    "value": "5ece6b5baafe545a83041d6bf8361ce70188f3e7"
                   }
                 ],
                 "securityContext": {
