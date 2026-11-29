@@ -18,6 +18,6 @@ const actionLabels: Readonly<Record<string, string>> = {
 export function OperationRow({ item, courseTitle }: { item: Operation; courseTitle?: string }) {
   const action = Object.prototype.hasOwnProperty.call(actionLabels, item.action) ? actionLabels[item.action] : "Другое действие";
   const scope = item.course_id ? (courseTitle || "Курс недоступен") : "платформа";
-  const reason = item.anonymized ? "Данные удалены" : (item.reason ?? "Причина недоступна");
+  const reason = item.anonymized ? "Данные удалены" : (item.reason ?? "Причина не указана");
   return <p className="admin-row">{new Date(item.created_at).toLocaleString("ru-RU")} · {action} · {scope} · {reason}</p>;
 }
