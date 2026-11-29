@@ -14,6 +14,7 @@ class LegacyRunnerPolicy:
 
 
 class LegacyRunner:
+    """Expose the legacy Runner interface used by Core."""
     policy = LegacyRunnerPolicy()
     run_python_code = staticmethod(run_python_code)
     run_python_preview = staticmethod(run_python_preview)
