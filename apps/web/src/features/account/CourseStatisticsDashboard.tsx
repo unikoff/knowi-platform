@@ -1,5 +1,4 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 import { ArrowLeft, ArrowRight, BookCheck, CalendarDays, Clock3, Hourglass, X } from "lucide-react";
 import type { AccountStatisticsData } from "./AccountStatistics";
 import type { LearnerAnalyticsCatalog } from "./LearnerAnalytics";
@@ -490,7 +489,6 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
       </div>
     </section>
 
-    <MeasurementWindowNote report={measurement.measurementWindow} className="course-stats__notice" />
     <section className="course-stats__card course-stats__timeline" aria-label="Время занятий по дням" ref={timeline}>
       <header className="course-stats__card-heading course-stats__history-head">
         <h3>История занятий</h3>

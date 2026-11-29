@@ -34,7 +34,6 @@ function setup() {
     react,
     "./course-statistics-model": compile("./course-statistics-model.ts"),
     "./course-statistics-analytics": compile("./course-statistics-analytics.ts", {"../analytics-reporting/measurement-window": measurementWindow}),
-    "../analytics-reporting/MeasurementWindowNote": {MeasurementWindowNote: () => null},
     "../analytics-reporting/client": {
       AnalyticsReportError: class extends Error {},
       fetchActivityReport: (filters, actor, signal) => new Promise(resolve => calls.push({ filters, actor, signal, resolve })),

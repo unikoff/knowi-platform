@@ -2,7 +2,6 @@ import "../overview/overview.css";
 import "./course-analytics.css";
 import { CourseAnalyticsMetric, CourseAnalyticsPanel, type CourseAnalyticsViewState } from "./CourseAnalyticsPanel";
 import type { ActivityMetrics, ActivityReportV1 } from "../../analytics-reporting/types";
-import { MeasurementWindowNote } from "../../analytics-reporting/MeasurementWindowNote";
 
 // Report-shaped presentation input; this file neither fetches nor authorizes data.
 // The integration layer must validate the final wire DTO and bind every response
@@ -57,8 +56,7 @@ export function CourseActivityReport({ courseId, view, title = "Учебная �
   return <CourseAnalyticsPanel title={title} state={{ kind: "ready", coverage: report.quality, children: <>
     {scopeDescription && <p className="course-analytics__meta">{scopeDescription}</p>}
     {report.effective_from_time === undefined
-      ? <p className="course-analytics__period">Период: {timestamp(report.from_time)} — до {timestamp(report.to_time)} · Москва</p>
-      : <MeasurementWindowNote report={report} className="course-analytics__period" />}
+      && <p className="course-analytics__period">Период: {timestamp(report.from_time)} — до {timestamp(report.to_time)} · Москва</p>}
     <p className="course-analytics__meta">Срез событий: {timestamp(report.as_of)}; это не гарантия полноты. Задержка по отчёту: {report.lag_seconds === null ? "неизвестна" : `${number.format(report.lag_seconds)} с`}.</p>
     {incomplete && report.status === "ok" && <p className="course-analytics__meta">При неполном покрытии нулевые наблюдения не подтверждают отсутствие активности.</p>}
     {report.status === "no_data" ? <p className="admin-overview__empty">За выбранный период данных нет.</p> : <>

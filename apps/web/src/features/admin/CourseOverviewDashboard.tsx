@@ -4,7 +4,6 @@ import "./course-overview-trends.css";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { BookOpenCheck, Clock3, Users } from "lucide-react";
 import { useCourseStudyTime, type CourseStudyTimeContext, type StudyTimeDay } from "./course-study-time";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 
 type SubscriptionGroup = "with_subscription" | "without_subscription";
 type TrendMode = "all" | SubscriptionGroup;
@@ -407,7 +406,6 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
             </div>}
           </div>
           {isStudyTime && studyTime.view.status === "available" && studyTime.view.historical_coverage_partial && <p className="admin-note">Исторические данные за этот период неполные. Показано подтверждённое время.</p>}
-          {isStudyTime && studyTime.view.status === "available" && <MeasurementWindowNote report={studyTime.view.measurementWindow} className="admin-note" />}
           {historicalTime > 0 && <p className="admin-note">Условное время по истории завершений {formatDuration(historicalTime)}</p>}
           {daily.length > 0 ? (
             <TrendChart key={`${metric}:${mode}`} daily={daily} title={title} mode={mode} emptyMessage={emptyMessage} quality={quality} isStudyTime={isStudyTime} />

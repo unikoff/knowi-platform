@@ -9,7 +9,6 @@ import { getMoscowDateKey } from "../../../shared/lib/dates";
 import { CalendarMonthGrid, type CalendarMarker } from "../../../shared/ui/calendar/CalendarMonthGrid";
 import { courseReportFilters } from "../../account/course-statistics-analytics";
 import { AnalyticsReportError, fetchStudentActivityReport } from "../../analytics-reporting/client";
-import { MeasurementWindowNote } from "../../analytics-reporting/MeasurementWindowNote";
 import { StudentProfileDisclosure } from "./StudentProfileDisclosure";
 import { fetchStudentProfileDetails, monthDateRange, StudentProfileReadError, type StudentBooking, type StudentProfileDetails } from "./student-profile-api";
 import type { Target } from "./student-statistics-api";
@@ -210,7 +209,6 @@ function CourseStudentCalendar({ courseId, target, actorRef, month, visitsMode, 
         {profile.result.status === "error" && <StudentPanelFeedback error={profile.result.error} subject="записи" retry={profile.retry} />}
         {profile.result.status === "ready" && !profile.result.data.bookingsComplete && <p className="course-student-panel__note" role="status">Показана только часть записей за месяц.</p>}
         {renderVisitsFeedback()}
-        {report?.status !== "unavailable" && <MeasurementWindowNote report={report} className="course-student-panel__note" />}
       </aside>
     </div>
   </section>;

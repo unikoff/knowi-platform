@@ -16,7 +16,6 @@ function compile(path, imports = {}) {
 const panel = compile("./CourseAnalyticsPanel.tsx");
 const { CourseActivityReport } = compile("./CourseActivityReport.tsx", {
   "./CourseAnalyticsPanel": panel,
-  "../../analytics-reporting/MeasurementWindowNote": {MeasurementWindowNote: () => null},
 });
 const report = {
   schema_version: 1, status: "ok", quality: "complete", as_of: "2026-11-17T10:00:00Z", lag_seconds: 0,

@@ -16,7 +16,6 @@ function loadDashboard(initialMetric, initialMode, studyTimeView, selectedDay, o
   const module = { exports: {} };
   let firstEmptyState = true;
   new Function("require", "exports", outputText)((id) => {
-    if (id === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
     if (id.endsWith(".css")) return {};
     if (id === "./course-study-time") return {
       useCourseStudyTime: context => {

@@ -13,7 +13,6 @@ let state;
 const output = {exports: {}};
 new Function("require", "module", "exports", code)(name => {
   if (name === "./useAccountStatistics") return {useAccountStatistics: () => state};
-  if (name === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
   return require(name);
 }, output, output.exports);
 const data = {tracksLoaded: true, completedLessons: 0, totalLessons: 0, overallProgress: 0, activeDays: null, currentStreak: null, weeklyLessonsCompleted: null, courses: []};

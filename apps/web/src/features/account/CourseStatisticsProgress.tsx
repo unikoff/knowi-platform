@@ -1,6 +1,5 @@
 import { useId, useMemo, useState } from "react";
 import { BookOpen, Check, ChevronDown, Search } from "lucide-react";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 import type { AccountStatisticsData } from "./AccountStatistics";
 import type { ChapterTimeState } from "./useCourseChapterAnalytics";
 import { formatStudyDate, formatStudyTime, type CourseLessonTime, type CourseTimeSnapshot, type ProgressLesson, type TimeMetric } from "./course-statistics-model";
@@ -98,7 +97,6 @@ export function CourseStatisticsProgress({ data, lessons, snapshot, metric, chap
     {chapterTime?.status === "denied" && <p className="course-stats__notice" role="status">Нет доступа к времени по главам и занятиям.</p>}
     {chapterTime?.status === "stale" && <p className="course-stats__notice" role="status">Время показано по прошлым замерам.</p>}
     {chapterTime?.report?.quality === "partial" && <p className="course-stats__notice" role="status">Замеры времени доступны частично.</p>}
-    {chapterTime?.status === "ready" && <MeasurementWindowNote report={chapterTime.report} className="course-stats__notice" />}
     {visible.length ? <div className="course-progress__chapters">{visible.map(chapter => {
       const chapterValues = chapterTime?.report?.chapters.find(item => item.chapter_id === chapter.id);
       const chapterValue = metric === "theoryMs" ? chapterValues?.theory_ms : metric === "practiceMs" ? chapterValues?.practice_ms : chapterValues?.active_ms;

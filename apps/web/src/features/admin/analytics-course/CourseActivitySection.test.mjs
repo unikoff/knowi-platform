@@ -13,13 +13,8 @@ function compile(path, imports = {}) {
   return output.exports;
 }
 const panel = compile("./CourseAnalyticsPanel.tsx");
-const measurementWindow = compile("../../analytics-reporting/measurement-window.ts");
-const measurementWindowNote = compile("../../analytics-reporting/MeasurementWindowNote.tsx", {
-  "./measurement-window": measurementWindow,
-});
 const report = compile("./CourseActivityReport.tsx", {
   "./CourseAnalyticsPanel": panel,
-  "../../analytics-reporting/MeasurementWindowNote": measurementWindowNote,
 });
 const period = compile("./courseActivityPeriod.ts");
 const details = compile("./CourseActivityDetails.tsx");

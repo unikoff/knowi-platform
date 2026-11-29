@@ -1,7 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Activity, BarChart3, BookCheck, CalendarDays, Check, ChevronDown, Flame, TrendingUp } from "lucide-react";
 import { useAccountStatistics } from "./useAccountStatistics";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 
 type CourseLessonProgress = { id: string; title: string; completed: boolean; completedOn?: string | null; historicalCredit?: boolean };
 type CourseBlockProgress = {
@@ -247,7 +246,6 @@ export function AccountStatistics({ data, courseId, userId }: {
           <div className="account-statistics__chart">
             <section className="account-weekly-trend" aria-label="Время занятий на платформе">
               <header><div><h4>Время занятий на платформе</h4><p>{report.coverage.time === "measured" ? "Измерено за период" : report.coverage.time === "partial" ? "Имеющиеся измерения за неполный период" : "Измерения недоступны"}: {formatMeasuredTime(summary?.active_seconds ?? null, report.coverage.time === "measured")}</p></div></header>
-              {report.coverage.time !== "unavailable" && <MeasurementWindowNote report={report} className="account-statistics__note" />}
               <div className="account-weekly-trend__labels" role="list" aria-label="Время занятий по дням">
                 {report.days.map((day) => { const label = formatWeekday(day.date); const time = formatMeasuredTime(day.active_seconds, report.coverage.time === "measured"); return <span role="listitem" key={day.date} aria-label={`${label.full}: ${time}`}><strong>{time === "Нет данных" ? "—" : time}</strong><small>{label.short} {label.day}</small></span>; })}
               </div>

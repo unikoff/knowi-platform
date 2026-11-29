@@ -69,7 +69,7 @@ export function AccountWorkspace({ courseId, user, tracks, courseEntries, tracks
   }, [tracks, courseEntries, tracksLoaded, schedule.activitySummary, schedule.currentMeasurement, measured]);
 
   return <AccountPanel user={user} calendarMonth={calendarMonth} onMonthChange={onMonthChange}
-    activityDays={schedule.activityDays} measurementStatus={schedule.measurementStatus} measurementWindow={schedule.currentMeasurement}
+    activityDays={schedule.activityDays} measurementStatus={schedule.measurementStatus}
     bookingSlots={schedule.bookingSlots} bookingQuota={schedule.bookingQuota} bookingLoading={booking.loading || schedule.bookingLoading}
     bookingError={booking.loading ? "" : booking.mode === null ? "Не удалось загрузить расписание. Откройте вкладку снова." : schedule.bookingError}
     courseId={courseId} ownerName={schedule.ownerName}

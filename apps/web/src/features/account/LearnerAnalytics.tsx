@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnalyticsReportError, fetchActivityReport, fetchActivityDetails } from "../analytics-reporting/client";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 import type { ActivityMetrics, ActivityReportV1 } from "../analytics-reporting/types";
 import "./learner-analytics.css";
 
@@ -36,7 +35,6 @@ export function LearnerReportSummary({ report }: {report: ActivityReportV1}) {
     {report.status === "stale" && <p role="status">Данные устарели и могут измениться после обновления.</p>}
     {report.status === "unavailable" ? <p role="status">Учебная аналитика временно недоступна.</p> : <>
       <p>Наблюдаемая активность · Данные: {quality}{report.as_of ? ` · по состоянию на ${new Date(report.as_of).toLocaleString("ru-RU", {timeZone: "Europe/Moscow"})} (Москва)` : ""}</p>
-      <MeasurementWindowNote report={report} />
       {report.status === "no_data" && <p>За выбранный период активности нет.</p>}
       <div className="learner-analytics__metrics">
         {([["Всего", "active_ms"], ["Теория", "theory_ms"], ["Практика", "practice_ms"]] as const).map(([title, field]) => <div key={field}><span>{title}</span><strong>{report.totals ? learnerDuration(report.totals[field], report.quality) : "—"}</strong></div>)}
@@ -95,7 +93,6 @@ export function LearnerAnalytics({ actorRef, authRevision, role, catalog }: { ac
         {currentDetails.data.report.status === "unavailable" ? <p>Детализация временно недоступна.</p> : <>
           {currentDetails.data.report.status === "stale" && <p>Детализация устарела и может измениться после обновления.</p>}
           <p>Наблюдаемое время · {currentDetails.data.report.quality === "complete" ? "полные данные" : currentDetails.data.report.quality === "partial" ? "частичные данные" : "полнота данных неизвестна"}</p>
-          <MeasurementWindowNote report={currentDetails.data.report} />
           {currentDetails.data.rows.length === 0 && <p>{currentDetails.data.report.quality === "complete" ? "За этот период данных об активности нет." : "Наблюдаемая активность не найдена; данные могут быть неполными."}</p>}
           <LearnerDetailRows rows={currentDetails.data.rows} quality={currentDetails.data.report.quality} course={course} catalog={catalog} onSelectCourse={selectCourse} />
           <div className="learner-analytics__pages">{previousOffsets.length > 0 && <button type="button" onClick={() => {setOffset(previousOffsets[previousOffsets.length - 1]); setPreviousOffsets(previousOffsets.slice(0, -1));}}>Назад</button>}{currentDetails.data.next_offset !== null && <button type="button" onClick={() => {setPreviousOffsets([...previousOffsets, offset]); setOffset(currentDetails.data!.next_offset!);}}>Далее</button>}</div>

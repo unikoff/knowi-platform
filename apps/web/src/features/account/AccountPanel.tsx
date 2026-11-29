@@ -4,7 +4,6 @@ import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Award, BarChart3, CalendarDays, CreditCard, Settings } from "lucide-react";
 import { CalendarPanel } from "./CalendarPanel";
 import type { AccountActivityStatus } from "./useAccountSchedule";
-import type { MeasurementWindow } from "../analytics-reporting/measurement-window";
 import type { AccountStatisticsData } from "./AccountStatistics";
 import { CourseStatisticsPanel } from "./CourseStatisticsPanel";
 import { canShowCourseAnalytics, canShowPersonalMeasurements } from "./course-statistics-analytics";
@@ -30,7 +29,6 @@ export function AccountPanel({
   calendarMonth,
   activityDays,
   measurementStatus,
-  measurementWindow,
   bookingSlots,
   bookingQuota,
   bookingLoading, bookingError, courseId, ownerName,
@@ -50,7 +48,6 @@ export function AccountPanel({
   calendarMonth: CalendarMonth;
   activityDays: Set<string>;
   measurementStatus: AccountActivityStatus;
-  measurementWindow?: Partial<MeasurementWindow> | null;
   bookingSlots: StudentSlot[];
   bookingQuota: QuotaStatus | null;
   bookingLoading: boolean; bookingError: string; courseId: string; ownerName: string | null;
@@ -102,7 +99,6 @@ export function AccountPanel({
           calendarMonth={calendarMonth}
           activityDays={activityDays}
           measurementStatus={measurementStatus}
-          measurementWindow={measurementWindow}
           bookingSlots={bookingSlots}
           bookingQuota={bookingQuota}
           onMonthChange={onMonthChange}

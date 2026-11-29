@@ -9,7 +9,6 @@ import ts from "typescript";
 const require = createRequire(import.meta.url);
 const cache = new Map();
 function load(name, react = React) {
-  if (name === "../analytics-reporting/MeasurementWindowNote") return {MeasurementWindowNote: () => null};
   if (name === "react") return react;
   if (name.endsWith(".css")) return {};
   if (name === "./CourseStatisticsLessonDetails") assert.fail("Lesson rows must not load the detail view");

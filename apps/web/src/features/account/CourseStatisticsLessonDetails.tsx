@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { AnalyticsReportError, fetchActivityReport } from "../analytics-reporting/client";
-import { MeasurementWindowNote } from "../analytics-reporting/MeasurementWindowNote";
 import type { ActivityReportV1 } from "../analytics-reporting/types";
 import { courseReportFilters, type CourseReportRange } from "./course-statistics-analytics";
 import { formatStudyDate, formatStudyTime, type CourseTimeValues } from "./course-statistics-model";
@@ -55,9 +54,7 @@ export function CourseStatisticsLessonDetails({ actorRef, courseId, from, to, le
     : null;
 
   return <>
-    {measuredByWindow
-      ? <MeasurementWindowNote report={report} />
-      : <span>{from && to ? `Период с ${formatStudyDate(from)} по ${formatStudyDate(to)}` : "За выбранный период"}</span>}
+    {!measuredByWindow && <span>{from && to ? `Период с ${formatStudyDate(from)} по ${formatStudyDate(to)}` : "За выбранный период"}</span>}
     <span className="course-stats__sr-only" role="status">{loading ? "Загружаем время занятия" : ""}</span>
     {(loading || !actorRef || available) && <dl aria-busy={loading}>
       <div><dt>Всего</dt><dd>{loading ? loadingValue : formatStudyTime(time?.activeMs ?? null, measuredByWindow)}</dd></div>

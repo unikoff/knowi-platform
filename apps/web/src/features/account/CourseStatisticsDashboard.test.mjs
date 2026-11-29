@@ -22,7 +22,6 @@ const compileDashboard = react => compile("./CourseStatisticsDashboard.tsx", {
   react,
   "./course-statistics-model":{...model,moscowToday:() => today},
   "./course-statistics-analytics":adapter,
-  "../analytics-reporting/MeasurementWindowNote":{MeasurementWindowNote:() => null},
   "./CourseStatisticsProgress":{CourseStatisticsProgress:() => null},
   "./course-statistics.css":{},
 }).CourseStatisticsDashboard;
@@ -152,7 +151,6 @@ test("progress reads one complete outline independently of the chart and never f
     react:{...React,useLayoutEffect:()=>{}},
     "./course-statistics-model":{...model,moscowToday:()=>today},
     "./course-statistics-analytics":adapter,
-    "../analytics-reporting/MeasurementWindowNote":{MeasurementWindowNote:() => null},
     "./CourseStatisticsProgress":{CourseStatisticsProgress:props=>{progress=props;return null;}},
     "./course-statistics.css":{},
   }).CourseStatisticsDashboard;
