@@ -530,6 +530,15 @@
             "title": "History Generation",
             "type": "string"
           },
+          "quality": {
+            "default": "unknown",
+            "enum": [
+              "partial",
+              "unknown"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
           "reused_dates": {
             "items": {
               "format": "date",

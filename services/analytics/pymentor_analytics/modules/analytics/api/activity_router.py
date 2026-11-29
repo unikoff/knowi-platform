@@ -70,7 +70,7 @@ class CalendarRevisionOutput(Contract):
 
 
 class CalendarResponse(ActivityReportPeriod):
-    quality: Literal["complete", "partial", "unknown"] | None = None
+    quality: Literal["partial", "unknown"] = "unknown"
     history_generation: str
     revisions: list[CalendarRevisionOutput]
     reused_dates: list[date]
