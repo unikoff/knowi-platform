@@ -33,11 +33,41 @@ def test_successor_rejects_wrong_database_head(head):
     assert session.execute.await_count == 2
 
 
-def test_successor_fails_without_waiting_for_ddl_lock():
+def test_successor_times_out_at_budget_without_reading_head(monkeypatch):
+    clock = SimpleNamespace(now=0.0, sleeps=[])
+    async def sleep(seconds):
+        clock.sleeps.append(seconds)
+        clock.now += seconds
+    monkeypatch.setattr(cli, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(cli.asyncio, 'sleep', sleep)
+    monkeypatch.setattr(cli, 'SCHEMA_GUARD_WAIT_SECONDS', 0.12)
+    monkeypatch.setattr(cli, 'SCHEMA_GUARD_RETRY_SECONDS', 0.05)
     session = SimpleNamespace(execute=AsyncMock(return_value=Result(False)))
     with pytest.raises(cli.BackfillError, match='transition in progress'):
         asyncio.run(cli.guard_successor_schema(session))
-    assert session.execute.await_count == 1
+    assert clock.now == pytest.approx(0.12)
+    assert clock.sleeps == pytest.approx([0.05, 0.05, 0.02])
+    assert session.execute.await_count == 4
+    assert all('pg_try_advisory_xact_lock_shared' in str(call.args[0])
+               for call in session.execute.await_args_list)
+
+
+def test_successor_waits_for_brief_busy_lock_before_reading_head(monkeypatch):
+    clock = SimpleNamespace(now=0.0, sleeps=[])
+    async def sleep(seconds):
+        clock.sleeps.append(seconds)
+        clock.now += seconds
+    monkeypatch.setattr(cli, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(cli.asyncio, 'sleep', sleep)
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[Result(False), Result(False),
+                                                             Result(True), Result('a017')]))
+    asyncio.run(cli.guard_successor_schema(session))
+    calls = session.execute.await_args_list
+    assert clock.sleeps == pytest.approx([0.05, 0.05])
+    assert clock.now == pytest.approx(0.1)
+    assert len(calls) == 4
+    assert all('pg_try_advisory_xact_lock_shared' in str(call.args[0]) for call in calls[:3])
+    assert 'analytics.backfill_schema_revision()' in str(calls[3].args[0])
 
 
 def test_successor_acquires_shared_barrier_before_actual_head():

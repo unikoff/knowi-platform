@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -394,11 +395,19 @@ async def verification_session(database, schema_revision):
     async with database.engine.connect() as connection:
         locked = None
         try:
-            locked = (await connection.execute(text("SELECT pg_try_advisory_lock_shared(:first,:second)"),
-                                               {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+            deadline = time.monotonic() + 1.0
+            while True:
+                # Cancellation during each query may hide an acquired session lock.
+                locked = None
+                locked = (await connection.execute(text("SELECT pg_try_advisory_lock_shared(:first,:second)"),
+                                                   {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+                if locked is True:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BackfillError("successor schema transition in progress")
+                await asyncio.sleep(min(0.05, remaining))
             await connection.commit()
-            if locked is not True:
-                raise BackfillError("successor schema transition in progress")
             async with AsyncSession(bind=connection, expire_on_commit=False) as session:
                 async with session.begin():
                     yield session

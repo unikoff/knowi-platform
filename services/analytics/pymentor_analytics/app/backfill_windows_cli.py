@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 from uuid import UUID
 
 import psycopg
@@ -38,6 +39,8 @@ VERSION = "608.M/2"
 SCHEMA = "a016"
 LOCAL_NAME = re.compile(r"analytics_test_[0-9a-f]{32}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
+SCHEMA_GUARD_WAIT_SECONDS = 1.0
+SCHEMA_GUARD_RETRY_SECONDS = 0.05
 
 
 def aware_clock(raw):
@@ -112,7 +115,7 @@ def verify_target(args, processor_dsn, inspector_dsn):
         raise BackfillError("release approvals must explicitly identify this Analytics database")
     with psycopg.connect(inspector.set(drivername="postgresql").render_as_string(hide_password=False),
                          connect_timeout=5) as connection:
-        connection.execute("SET TRANSACTION READ ONLY")
+        connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY")
         owner = connection.execute(
             "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()").fetchone()
         if owner != (f"{args.database}_migrate",):
@@ -124,8 +127,12 @@ def verify_target(args, processor_dsn, inspector_dsn):
             if len(sentinels) != 1 or sha256(sentinels[0][0].encode()).hexdigest() != args.sentinel_sha256:
                 raise BackfillError("local target sentinel mismatch")
         elif args.schema_revision == "a017":
-            if connection.execute("SELECT pg_try_advisory_xact_lock_shared(%s,%s)", _CONTROL_LOCK).fetchone() != (True,):
-                raise BackfillError("successor schema transition in progress")
+            deadline = time.monotonic() + SCHEMA_GUARD_WAIT_SECONDS
+            while connection.execute("SELECT pg_try_advisory_xact_lock_shared(%s,%s)", _CONTROL_LOCK).fetchone() != (True,):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise BackfillError("successor schema transition in progress")
+                time.sleep(min(SCHEMA_GUARD_RETRY_SECONDS, remaining))
             if connection.execute("SELECT analytics.backfill_schema_revision()").fetchall() != [("a017",)]:
                 raise BackfillError("successor migration revision mismatch")
 
@@ -183,10 +190,16 @@ async def apply(backfill, *, size, limit):
 
 async def guard_successor_schema(session):
     """Hold the same DDL barrier through a017 work; a018 can never race this transaction."""
-    locked = (await session.execute(text("SELECT pg_try_advisory_xact_lock_shared(:first,:second)"),
-                                  {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
-    if locked is not True:
-        raise BackfillError("successor schema transition in progress")
+    deadline = time.monotonic() + SCHEMA_GUARD_WAIT_SECONDS
+    while True:
+        locked = (await session.execute(text("SELECT pg_try_advisory_xact_lock_shared(:first,:second)"),
+                                      {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})).scalar_one()
+        if locked is True:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BackfillError("successor schema transition in progress")
+        await asyncio.sleep(min(SCHEMA_GUARD_RETRY_SECONDS, remaining))
     actual = (await session.execute(text("SELECT analytics.backfill_schema_revision()"))).scalar_one()
     if actual != "a017":
         raise BackfillError("successor migration revision mismatch")
@@ -194,6 +207,9 @@ async def guard_successor_schema(session):
 
 async def run(args, settings, authority, core_url, witness, *, read_only_observer=None):
     database = Database(settings)
+    # Mutation guards need a fresh snapshot after waiting for the schema fence.
+    # Verification explicitly starts REPEATABLE READ only after its session fence.
+    database.engine.update_execution_options(isolation_level="READ COMMITTED")
     recovery_permit = host_boot_permitted if settings.host_boot_recovery_gate else None
     runtime = PrivacyRuntime(AuthorityClient(authority), database, recovery_permit=recovery_permit)
     source = local_deletion_config(settings, "processor")
