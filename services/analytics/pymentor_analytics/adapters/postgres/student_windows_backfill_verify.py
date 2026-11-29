@@ -178,11 +178,14 @@ def load_owner_selection(path, expected_sha256, run_id, t0):
         raise BackfillError("owner selection bytes differ from the accepted SHA256")
     try:
         document = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        document_t0 = datetime.fromisoformat(document["t0"])
         if (set(document) != {"version", "run_id", "t0", "final_position",
                               "owner_authorization_evidence_sha256", "selections"}
                 or type(document["version"]) is not int or document["version"] != 1
                 or str(UUID(document["run_id"])) != str(run_id)
-                or datetime.fromisoformat(document["t0"]) != t0
+                or t0.utcoffset() is None
+                or document_t0.utcoffset() is None
+                or document_t0 != t0
                 or type(document["final_position"]) is not int or document["final_position"] < 0
                 or not isinstance(document["owner_authorization_evidence_sha256"], str)
                 or not SHA256_HEX.fullmatch(document["owner_authorization_evidence_sha256"])
@@ -191,11 +194,14 @@ def load_owner_selection(path, expected_sha256, run_id, t0):
             raise BackfillError("owner selection manifest differs from the run or cut")
         selections = {}
         for item in document["selections"]:
-            if (not isinstance(item, dict) or set(item) != OWNER_SELECTION_FIELDS
-                    or type(item["version"]) is not int or item["version"] != 1
+            if not isinstance(item, dict) or set(item) != OWNER_SELECTION_FIELDS:
+                raise BackfillError("invalid owner-selected window evidence")
+            item_t0 = datetime.fromisoformat(item["t0"])
+            if (type(item["version"]) is not int or item["version"] != 1
                     or item["result"] != "owner_selected_live"
                     or item["run_id"] != document["run_id"]
-                    or item["t0"] != document["t0"]
+                    or item_t0.utcoffset() is None
+                    or item_t0 != t0
                     or item["final_position"] != document["final_position"]
                     or item["owner_authorization_evidence_sha256"] != document["owner_authorization_evidence_sha256"]
                     or any(not isinstance(item[name], str) or not SHA256_HEX.fullmatch(item[name])

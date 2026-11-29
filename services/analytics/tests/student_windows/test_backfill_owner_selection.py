@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -62,6 +62,29 @@ def test_pinned_manifest_rejects_tampering_and_duplicates(tmp_path):
     target.write_text(json.dumps(duplicate), encoding="utf-8")
     with pytest.raises(BackfillError):
         verifier.load_owner_selection(target, sha256(target.read_bytes()).hexdigest(), run, t0)
+
+
+@pytest.mark.parametrize(("root_t0", "item_t0", "accepted"), [
+    ("2026-01-13T09:15:00Z", "2026-01-13T09:15:00+00:00", True),
+    ("2026-01-13T09:15:00Z", "2026-01-13T12:15:00+03:00", True),
+    ("2026-01-13T09:15:00Z", "2026-01-13T09:15:01+00:00", False),
+    ("2026-01-13T09:15:00Z", "2026-01-13T09:15:00", False),
+    ("2026-01-13T09:15:00", "2026-01-13T09:15:00+00:00", False),
+])
+def test_owner_selection_requires_same_aware_t0(tmp_path, root_t0, item_t0, accepted):
+    *_, document, _ = selection_fixture()
+    document["t0"] = root_t0
+    document["selections"][0]["t0"] = item_t0
+    target = tmp_path / "decision.json"
+    target.write_text(json.dumps(document), encoding="utf-8")
+    digest = sha256(target.read_bytes()).hexdigest()
+    run = UUID(document["run_id"])
+    t0 = datetime(2026, 1, 13, 9, 15, tzinfo=timezone.utc)
+    if accepted:
+        assert verifier.load_owner_selection(target, digest, run, t0)["document"] == document
+    else:
+        with pytest.raises(BackfillError):
+            verifier.load_owner_selection(target, digest, run, t0)
 
 
 def test_owner_selection_checks_raw_live_ack_and_closed_cut(monkeypatch, tmp_path):
