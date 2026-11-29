@@ -61,7 +61,7 @@ class Telemetry:
                 for item in items:
                     counts[item["status"]] += 1
                 for key in OUTCOMES:
-                    self.events[key] += counts[key]
+                    self.events[key] += counts[key] * 2
             except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
                 self.instrumentation_errors += 1
 
