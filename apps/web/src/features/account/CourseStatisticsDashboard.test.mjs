@@ -51,7 +51,7 @@ test("completed lesson history is part of ordinary study time with live activity
   for (const [totals, expected] of [[time, '2 мин'], [empty.totals, '—'], [{activeMs: 0, theoryMs: 0, practiceMs: 0}, '0 мин']]) {
     const windowHtml = render("ready", {...snapshot, measurementWindow, totals}, {data: progress});
     assert.match(windowHtml, new RegExp(`Время в курсе</span><strong[^>]*>${expected}</strong>`));
-    assert.match(windowHtml, /Условное время по истории завершений 2 ч/);
+    assert.doesNotMatch(windowHtml, /Условное время по истории завершений|Период измерений по 15-минутным интервалам|Текущая четверть часа неполная/);
     assert.doesNotMatch(windowHtml, /2 ч 2 мин/);
   }
 });

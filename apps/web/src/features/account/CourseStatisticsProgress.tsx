@@ -13,7 +13,6 @@ const lessonMetrics = [
   { key: "theoryMs", label: "Теория" },
   { key: "practiceMs", label: "Практика" },
 ] as const;
-const historicalTimeLabel = "Условное время по истории завершений";
 
 function completionDate(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -147,7 +146,6 @@ export function CourseStatisticsProgress({ data, lessons, snapshot, metric, chap
             </span>
             {(showChapterTime || migratedTime > 0) && <span className="course-progress__time"><small>{metricLabel}</small><strong>{chapterLoading && !migratedTime ? loadingValue : formatTime(chapterTimeValue)}</strong></span>}
           </span>
-          {measuredByWindow && migratedTime > 0 && <small className="course-stats__notice">{historicalTimeLabel} {formatStudyTime(migratedTime)}</small>}
         </button>
         <div id={panelId} hidden={!expanded} className="course-progress__chapter-content">
           {visibleBlocks.length ? visibleBlocks.map(block => {
@@ -165,7 +163,6 @@ export function CourseStatisticsProgress({ data, lessons, snapshot, metric, chap
             const blockCountKnown = !!blockSource && blockTotal > 0;
             const blockPercent = blockCountKnown ? Math.max(0, Math.min(100, blockCompleted / blockTotal * 100)) : null;
             const blockIds = blockMemberIds ?? block.lessons.map(lesson => lesson.id);
-            const blockCredit = measuredByWindow ? sumBlockTime(blockIds.filter(id => migratedTimes.has(id)), migratedTimes, metric) : null;
             const blockTime = sumBlockTime(blockIds, times, metric, blockSource?.total, allLessonRowsLoaded && blockMemberIds !== undefined)
               ?? (!measuredByWindow && blockIds.some(id => migratedTimes.has(id)) ? sumBlockTime(blockIds.filter(id => times.get(id)?.[metric] != null), times, metric) : null);
             return <div className="course-progress__block" key={blockKey}>
@@ -182,13 +179,11 @@ export function CourseStatisticsProgress({ data, lessons, snapshot, metric, chap
                   </span>
                   <span className="course-progress__time"><small>{metricLabel}</small><strong>{lessonTimeLoading ? loadingValue : formatTime(blockTime)}</strong></span>
                 </span>
-                {blockCredit !== null && blockCredit > 0 && <small className="course-stats__notice">{historicalTimeLabel} {formatStudyTime(blockCredit)}</small>}
               </button>
               <div className="course-progress__block-content" id={blockPanelId} hidden={!blockOpen}>
                 {block.matching.length ? <ul className="course-progress__lessons" role="list">
                   {block.matching.map(lesson => {
                     const time = times.get(lesson.id);
-                    const lessonCredit = measuredByWindow ? migratedTimes.get(lesson.id)?.[metric] : null;
                     const completed = lesson.completionKnown && lesson.completed;
                     const status = !lesson.completionKnown ? "Статус недоступен" : completed ? "Пройдено" : "Не пройдено";
                     const date = completed ? completionDate(lesson.completedOn) : null;
@@ -197,7 +192,6 @@ export function CourseStatisticsProgress({ data, lessons, snapshot, metric, chap
                         <span className={`course-progress__mark${completed ? " is-done" : ""}`} aria-hidden="true">{completed ? <Check size={15} /> : <BookOpen size={15} />}</span>
                         <div className="course-progress__lesson-name"><strong>{lesson.title}</strong>
                           <small>{status}{date && <> <span aria-hidden="true">·</span> <time dateTime={lesson.completedOn!}>{date}</time></>}</small>
-                          {lessonCredit != null && lessonCredit > 0 && <small>{historicalTimeLabel} {formatStudyTime(lessonCredit)}</small>}
                         </div>
                       </div>
                       <dl className="course-progress__lesson-time" aria-label="Время за всё время" aria-busy={lessonTimeLoading || undefined}>

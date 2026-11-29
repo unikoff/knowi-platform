@@ -29,7 +29,7 @@ const data = {tracksLoaded: true, completedLessons: 1, totalLessons: 2, overallP
 const snapshot = {courseId: "course", from: "2026-11-01", to: "2026-11-07", quality: "complete", asOf: null, totals: {activeMs: 0, theoryMs: 0, practiceMs: 0}, days: [], lessons: []};
 const render = overrides => renderToStaticMarkup(React.createElement(CourseStatisticsProgress, {data, lessons: [lesson], snapshot, metric: "activeMs", ...overrides}));
 
-test("lifetime outline keeps measured zeroes apart from conditional completion history", () => {
+test("lifetime outline displays measured zeroes and hides the completion-history caption", () => {
   const zeros = {activeMs: 0, theoryMs: 0, practiceMs: 0};
   const progress = {...data, courses: [{...chapter, total: 1, blocks: [
     {id: "block", title: "Блок", completed: 1, total: 1, lesson_ids: [lesson.id], lessons: [lesson]},
@@ -42,7 +42,7 @@ test("lifetime outline keeps measured zeroes apart from conditional completion h
   });
   assert.match(html, /<small>Время<\/small><strong>0 мин<\/strong>/);
   assert.match(html, /<dt>Всего<\/dt><dd>0 мин<\/dd>/);
-  assert.equal((html.match(/Условное время по истории завершений 2 ч/g) ?? []).length, 3);
+  assert.doesNotMatch(html, /Условное время по истории завершений|2 ч/);
 });
 
 test("chapter progress uses Core completion independently of measured lesson time", () => {

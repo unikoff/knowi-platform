@@ -445,8 +445,6 @@ export function CourseStatisticsDashboard({ courseId, data, catalog, timeData = 
         <strong className="course-stats__metric-value" data-ready={measured} key={totalStudyTime}>
           {timeLoading ? loadingValue : totalStudyTime}
         </strong>
-        {measuredByWindow && (credit?.totals.activeMs ?? 0) > 0 &&
-          <small>Условное время по истории завершений {formatStudyTime(credit?.totals.activeMs ?? null)}</small>}
         <div className="course-stats__metric-trace" aria-hidden="true">
           {snapshot.days.map(day => <span key={day.date} data-observed={day.activeMs !== null}>
             {day.activeMs !== null && day.activeMs > 0 && <i style={{ "--cs-activity-ratio": day.activeMs / peakDailyTime } as CSSProperties} />}

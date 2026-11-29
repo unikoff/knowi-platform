@@ -228,7 +228,7 @@ test("ordinary course time includes migrated hours and preserves live-only days"
   const windowView = {...base, studyTimeView: {...timeReport, measurementWindow}};
   const windowHtml = render(trends, windowView);
   assert.match(windowHtml, /17 ноября, 1 ч 8 мин.*Среднее время на ученика: 17 мин/);
-  assert.match(windowHtml, /Условное время по истории завершений 2 ч/);
+  assert.doesNotMatch(windowHtml, /Условное время по истории завершений|Период измерений по 15-минутным интервалам|Текущая четверть часа неполная/);
   assert.doesNotMatch(windowHtml, /3 ч 8 мин/);
   assert.doesNotMatch(render(trends, {...windowView, mode: "without_subscription"}), /Условное время/);
 });
@@ -275,16 +275,13 @@ test("study time reads the exact course and actor without caching and rejects mi
   await assert.rejects(fetchTime(controller.signal), { name: "AbortError" });
 });
 
-test("historic partial coverage is shown only for the study-time period and preserves confirmed values", async t => {
+test("historic partial coverage preserves confirmed values without adding a caption", async t => {
   const partial = {...timeReport, historical_coverage_partial: true};
   const mock = t.mock.method(globalThis, "fetch", async () => jsonResponse(partial));
   assert.deepEqual(await fetchTime(new AbortController().signal), partial);
   const html = render({}, {metric: "studyTime", studyTimeView: partial});
-  assert.match(html, /Исторические данные за этот период неполные\. Показано подтверждённое время\./);
+  assert.doesNotMatch(html, /Исторические данные за этот период неполные|Показано подтверждённое время/);
   assert.match(html, /1 ч 8 мин/);
-  assert.doesNotMatch(render({}, {metric: "studyTime", studyTimeView: timeReport}), /Исторические данные за этот период неполные/);
-  assert.doesNotMatch(render({}, {metric: "studyTime", studyTimeView: {...timeReport, historical_coverage_partial: false}}), /Исторические данные за этот период неполные/);
-  assert.doesNotMatch(render({}, {metric: "visits", studyTimeView: partial}), /Исторические данные за этот период неполные/);
   mock.mock.mockImplementationOnce(async () => jsonResponse({...timeReport, historical_coverage_partial: "true"}));
   assert.deepEqual(await fetchTime(new AbortController().signal), {status: "error"});
 });

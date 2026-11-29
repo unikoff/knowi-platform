@@ -368,11 +368,6 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
     return mergeStudyTimeDays(studyTime.view.status === "available" ? studyTime.view.daily : [],
       migratedTime?.status === "available" ? migratedTime.daily : []);
   }, [isStudyTime, measuredByWindow, migratedTime, studyTime.view]);
-  const historicalTime = useMemo(() => {
-    if (!measuredByWindow || migratedTime?.status !== "available") return 0;
-    const dates = new Set(studyTimeDaily.map(day => day.date));
-    return migratedTime.daily.reduce((total, day) => total + (dates.has(day.date) ? dailyValue(day, mode) ?? 0 : 0), 0);
-  }, [measuredByWindow, migratedTime, mode, studyTimeDaily]);
   const trend = isStudyTime ? undefined : trends?.[metric];
   const daily = isStudyTime ? studyTimeDaily : trend?.status === "available" ? trend.daily : [];
   const quality = isStudyTime ? "unknown" : trend?.quality;
@@ -405,8 +400,6 @@ export function CourseOverviewDashboard({ trends, studyTimeContext }: { trends?:
               ))}
             </div>}
           </div>
-          {isStudyTime && studyTime.view.status === "available" && studyTime.view.historical_coverage_partial && <p className="admin-note">Исторические данные за этот период неполные. Показано подтверждённое время.</p>}
-          {historicalTime > 0 && <p className="admin-note">Условное время по истории завершений {formatDuration(historicalTime)}</p>}
           {daily.length > 0 ? (
             <TrendChart key={`${metric}:${mode}`} daily={daily} title={title} mode={mode} emptyMessage={emptyMessage} quality={quality} isStudyTime={isStudyTime} />
           ) : timeStatus === "error" ? (
