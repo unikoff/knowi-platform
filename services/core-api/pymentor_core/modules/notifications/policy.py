@@ -15,7 +15,7 @@ def retry_delay(
     attempt: int, retry_after: int | None, randint: Callable[[int, int], int]
 ) -> int:
     if retry_after is not None:
-        base = retry_after
+        base = int(retry_after)
     else:
         base = BACKOFF_SECONDS[min(max(attempt - 1, 0), len(BACKOFF_SECONDS) - 1)]
     return base + randint(0, max(1, min(30, base // 10)))
