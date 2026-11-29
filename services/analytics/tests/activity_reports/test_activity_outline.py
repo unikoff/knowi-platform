@@ -336,6 +336,35 @@ def test_lifetime_outline_unavailable_without_proven_projection(store):
     assert result.json()["code"] == "unavailable" and "lessons" not in result.json()
 
 
+@pytest.mark.parametrize("staff", [False, True], ids=["learner", "student-report"])
+@pytest.mark.parametrize("amount", [0, 12], ids=["zero", "measured"])
+def test_lifetime_outline_accepts_certified_window_partial(staff, amount):
+    from pymentor_analytics.adapters.postgres.student_window_reports import PostgresStudentWindowReport
+
+    claims = {"role": "leader", "subject": OTHER, "roster": (USER,), "scope": "report:student"} if staff else {}
+    app, token = make_app(**claims)
+    rows = [row(None, amount), row("lesson-0", amount)] if amount else []
+    snapshot = Snapshot(rows, overrides={"quality": "partial"},
+                        lifetime_actor=OTHER if staff else USER, lifetime_target=USER if staff else None)
+    store = PostgresStudentWindowReport(None, None)
+    store.read_lifetime_activity = snapshot.read_lifetime_activity
+    app.state.activity_reports = store
+    result = asyncio.run(post(app, token, STUDENT_LIFETIME_BODY if staff else LIFETIME_BODY,
+                              suffix=STUDENT_LIFETIME_SUFFIX if staff else LIFETIME_SUFFIX))
+    assert result.status_code == 200, result.text
+    assert result.json()["quality"] == "partial"
+    assert result.json()["lessons"][0]["active_ms"] == amount
+
+
+def test_lifetime_outline_rejects_legacy_partial_even_with_calendar_capability():
+    app, token = make_app()
+    store = Snapshot(overrides={"quality": "partial"})
+    store.supports_measured_calendar = True
+    app.state.activity_reports = store
+    result = asyncio.run(post(app, token, LIFETIME_BODY, suffix=LIFETIME_SUFFIX))
+    assert result.status_code == 503 and result.json()["code"] == "unavailable"
+
+
 def test_query_openapi_includes_outline_without_changing_chapter_response():
     from pymentor_analytics.app.config import Settings
     from pymentor_analytics.app.factory import create_app

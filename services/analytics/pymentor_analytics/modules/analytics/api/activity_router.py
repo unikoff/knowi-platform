@@ -10,6 +10,7 @@ from pydantic import Field, ValidationError, model_validator
 from pymentor_analytics.adapters.auth.http import extract_bearer
 from pymentor_analytics.adapters.postgres.activity_projection_reports import ProjectionPending, ProjectionUnavailable
 from pymentor_analytics.adapters.postgres.activity_reports import ReportLimitExceeded
+from pymentor_analytics.adapters.postgres.student_window_reports import PostgresStudentWindowReport
 from pymentor_analytics.contracts.auth_v1 import AuthenticationError, AuthorizationError, FenceUnavailable
 from pymentor_analytics.contracts.privacy_v1 import PrivacyUnavailable
 from pymentor_analytics.contracts.reports_v1 import ActivityDay, ActivityQuery, ActivityReport, ActivityDetailsReport, TrustedProgress
@@ -340,6 +341,10 @@ async def _selected_activity_report(
             snapshot = await asyncio.wait_for(read_lifetime(grant, query), timeout=timeout)
             breakdown = snapshot.pop("breakdown")
             report = ActivityLifetimeSnapshot.model_validate(snapshot)
+            # Only the window store certifies individual revisions before exposing
+            # partial historical measurements. Legacy projections must fail closed.
+            if report.quality == "partial" and not isinstance(store, PostgresStudentWindowReport):
+                return _report_unavailable("lifetime_partial_uncertified")
         else:
             snapshot = await asyncio.wait_for(store.read_activity(grant, query, include_breakdown=True), timeout=timeout)
             breakdown = snapshot.pop("breakdown")
