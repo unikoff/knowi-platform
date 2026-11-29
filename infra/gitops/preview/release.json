@@ -1,14 +1,14 @@
 {
-  "source_sha": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
+  "source_sha": "07ad288347b845ee2d79a88ca6ad8ed99ceefe24",
   "core_digest": "sha256:40feecd5717a3eacdc0da5674b205c68d28132f476a5fe9775c1aed8d6b043e5",
-  "frontend_digest": "sha256:e5a485ff285e3b0080105c5409e42a84592fd0d72d9f4461c59f333930e6eac5",
+  "frontend_digest": "sha256:3711a9fe9d952c802f51b17e0bc5b61c8bfe55f4ce41f22c4e41e9dd11704ba2",
   "runner_digest": "sha256:8e9f635dc8bc23ef90428710ad16c3cb9da1919a82b3ebafab5d3533a9bab700",
   "migration_digest": "sha256:2afdf5dc1e5990d257a5994587c10d338f70d1f93cd9ca05cfc94058832f60fb",
   "analytics_digest": "sha256:36ff1b5e45cf2fd2e92b7e0a750845605748485d657f756c1ca2d255a33836b2",
   "image_sources": {
     "core": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
     "core-migrations": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
-    "frontend": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
+    "frontend": "07ad288347b845ee2d79a88ca6ad8ed99ceefe24",
     "runner-pool": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
     "analytics": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403"
   }
