@@ -1,0 +1,84 @@
+name: Release gate fixture probe
+
+# Fixture outcomes are not release evidence; the probe never publishes.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [Release]
+    paths:
+      - '.github/workflows/release-gate-probe.yml'
+      - 'tooling/ci/probe_release_gate.py'
+
+permissions: {}
+
+jobs:
+  runner-raw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Record run metadata
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/runner-raw"
+          python -c 'import json,os,platform; print(json.dumps({"candidate_sha":os.environ["GITHUB_SHA"],"pr_head":os.environ["PR_HEAD"],"pr_base":os.environ["PR_BASE"],"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":os.environ["GITHUB_RUN_ATTEMPT"],"python":platform.python_version(),"profile":"baseline-runner-wide"}))' > "$RUNNER_TEMP/runner-raw/metadata.json"
+      - name: Run the existing Runner suite and retain raw output
+        shell: bash
+        run: |
+          set -o pipefail
+          python -B -m unittest discover -s services/runner-pool/tests -v 2>&1 | tee "$RUNNER_TEMP/runner-raw/unittest.log"
+      - name: Save raw Runner output
+        if: ${{ always() }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
+        with:
+          name: gate-probe-runner-raw
+          path: ${{ runner.temp }}/runner-raw/
+          if-no-files-found: error
+          retention-days: 7
+
+  simulated-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [a, b]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Simulate two selected jobs and invalid job outcomes
+        run: python -B tooling/ci/probe_release_gate.py --lane '${{ matrix.lane }}' --output '${{ runner.temp }}/gate-probe.json'
+      - name: Save raw simulated gate input and result
+        if: ${{ always() }}
+        uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.3.3
+        with:
+          name: gate-probe-${{ matrix.lane }}
+          path: ${{ runner.temp }}/gate-probe.json
+          if-no-files-found: error
+          retention-days: 7
+
+  probe-summary:
+    if: ${{ always() }}
+    needs: simulated-gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require both fixture lanes to pass
+        env:
+          RESULT: ${{ needs.simulated-gates.result }}
+        run: |
+          echo 'Fixture-only simulation; no test IDs, raw service reports, or release acceptance were verified.' >> "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = success
