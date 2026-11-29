@@ -59,7 +59,7 @@ class Telemetry:
                     raise ValueError
                 counts = dict.fromkeys(OUTCOMES, 0)
                 for item in items:
-                    counts[item["status"]] += 1
+                    counts[item["status"]] = counts[item["status"]] + 1
                 for key in OUTCOMES:
                     self.events[key] += counts[key]
             except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
