@@ -18,6 +18,7 @@ from pymentor_analytics.adapters.postgres.database import Database
 from pymentor_analytics.adapters.postgres.migrate import upgrade
 from pymentor_analytics.adapters.postgres.privacy import PostgresPrivacyStore
 from pymentor_analytics.app.config import Settings
+from pymentor_analytics.contracts.privacy_storage_v1 import PrivacyIntegrityError
 from tools import bootstrap_postgres
 
 from .test_authoritative_writer_pg import owned_snapshot, request, window
@@ -288,3 +289,33 @@ def test_a018_retains_credit_accepts_a_window_and_purges_the_subject(target, mon
     assert owner.execute("SELECT count(*) FROM analytics.activity_credit_days").fetchone() == (0,)
     assert owner.execute("SELECT count(*) FROM analytics.activity_credit_windows").fetchone() == (0,)
     assert owner.execute("SELECT count(*) FROM analytics.window_backfill_journal").fetchone() == (0,)
+
+
+def test_retained_privacy_requires_explicit_processing_retirement_marker(target):
+    owner, urls, settings, _ = target
+    upgrade(settings, target_revision="a018")
+    owner.execute("""CREATE FUNCTION analytics.legacy_processing_privacy_retired() RETURNS boolean
+        LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT true $$""")
+    owner.execute("REVOKE ALL ON FUNCTION analytics.legacy_processing_privacy_retired() FROM PUBLIC")
+    role = psycopg.sql.Identifier(owner.info.dbname + "_privacy")
+    owner.execute(psycopg.sql.SQL("GRANT EXECUTE ON FUNCTION analytics.legacy_processing_privacy_retired() TO {}")
+                  .format(role))
+
+    async def shared_tables():
+        db = Database(Settings(database_url=urls["privacy"]))
+        try:
+            async with db.transaction() as session:
+                return {name for _, name, _ in await PostgresPrivacyStore._retained_shared_tables(session)}
+        finally:
+            await db.close()
+
+    assert asyncio.run(shared_tables()) == {"processing_results", "processing_leases", "processing_replays",
+                                             "admission_subject_windows"}
+    owner.execute("DROP TABLE analytics.processing_replays RESTRICT")
+    assert asyncio.run(shared_tables()) == {"processing_results", "processing_leases", "admission_subject_windows"}
+    owner.execute("""CREATE OR REPLACE FUNCTION analytics.legacy_processing_privacy_retired() RETURNS boolean
+        LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$ SELECT false $$""")
+    with pytest.raises(PrivacyIntegrityError, match="legacy processing retirement marker is invalid"):
+        asyncio.run(shared_tables())
+    owner.execute("DROP FUNCTION analytics.legacy_processing_privacy_retired()")
+    assert "processing_replays" in asyncio.run(shared_tables())

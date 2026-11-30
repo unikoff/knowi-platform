@@ -30,6 +30,7 @@ _SHARED_PURGE_TABLES = (
     ("windows", "admission_subject_windows", "subject_ref"),
 )
 _PROOF_PURGE_TABLE = ("proofs", "core_snapshot_proofs", "producer_namespace,proof_id")
+_RETIRED_PROCESSING_TABLES = frozenset({"processing_results", "processing_leases", "processing_replays"})
 
 
 def _valid_authority(authority_id):
@@ -48,9 +49,11 @@ class PostgresPrivacyStore:
         async with self.database.transaction() as session:
             await session.execute(text("SELECT pg_advisory_xact_lock_shared(:first,:second)"),
                                   {"first": _CONTROL_LOCK[0], "second": _CONTROL_LOCK[1]})
-            purge_tables = [item[1] for item in (*_SHARED_PURGE_TABLES, _PROOF_PURGE_TABLE)]
+            retired = await self._legacy_privacy_retired(session)
+            shared_tables = await self._retained_shared_tables(session) if self.windows_only and retired else _SHARED_PURGE_TABLES
+            purge_tables = [item[1] for item in (*shared_tables, _PROOF_PURGE_TABLE)]
             purge_tables.append("student_activity_window_control")
-            if not await self._legacy_privacy_retired(session):
+            if not retired:
                 purge_tables.extend(("activity_facts", "activity_projection_buckets",
                                      "activity_projection_days", "activity_projection_day_sources",
                                      "activity_course_buckets", "activity_course_days"))
@@ -83,6 +86,26 @@ class PostgresPrivacyStore:
         if type(retired) is not bool:
             raise PrivacyIntegrityError("database deletion phase is unavailable")
         return retired
+
+    @staticmethod
+    async def _retained_shared_tables(session):
+        """Keep purging present tables; skip absent legacy tables only after the contract migration."""
+        marker = (await session.execute(text("""SELECT
+            to_regprocedure('analytics.legacy_processing_privacy_retired()') IS NOT NULL"""))).scalar_one()
+        if not marker:
+            return _SHARED_PURGE_TABLES
+        retired = (await session.execute(text("SELECT analytics.legacy_processing_privacy_retired()"))).scalar_one()
+        if retired is not True:
+            raise PrivacyIntegrityError("legacy processing retirement marker is invalid")
+        tables = []
+        for item in _SHARED_PURGE_TABLES:
+            if item[1] in _RETIRED_PROCESSING_TABLES:
+                exists = (await session.execute(text("SELECT to_regclass(:table) IS NOT NULL"),
+                                                {"table": "analytics." + item[1]})).scalar_one()
+                if not exists:
+                    continue
+            tables.append(item)
+        return tuple(tables)
 
     @staticmethod
     async def _delete_subject_page(session, args, limit, tables):
@@ -119,7 +142,8 @@ class PostgresPrivacyStore:
         return pending
 
     async def _purge_retained(self, session, args, limit):
-        removed = await self._delete_subject_page(session, args, limit, (*_SHARED_PURGE_TABLES, _PROOF_PURGE_TABLE))
+        shared_tables = await self._retained_shared_tables(session)
+        removed = await self._delete_subject_page(session, args, limit, (*shared_tables, _PROOF_PURGE_TABLE))
         await self._delete_window_control_page(session, args, limit)
         historical_remaining = await self._purge_backfill_page(session, args, limit)
         return removed, historical_remaining or await self._retained_pending(session, args)
@@ -283,8 +307,8 @@ class PostgresPrivacyStore:
                 await session.execute(text("UPDATE analytics.privacy_state SET applied_through=:seq WHERE singleton=true"), args)
                 applied = entry.seq
             result = DeletionProgress(entry.seq, subject, epoch, applied, not remaining,
-                                      removed.get("facts", 0), removed["results"], removed["leases"],
-                                      removed["replays"], removed["windows"])
+                                      removed.get("facts", 0), removed.get("results", 0), removed.get("leases", 0),
+                                      removed.get("replays", 0), removed["windows"])
             await self._before_commit()
         await self._after_commit()
         return result
