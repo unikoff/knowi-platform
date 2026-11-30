@@ -30,11 +30,11 @@ def test_roles_and_pinned_history_are_revision_specific():
     current = runtime.schema_history()
     compatible = runtime.schema_history(runtime.COMPATIBLE_REVISION)
     a006 = runtime.schema_history("a006")
-    assert current[0] == runtime.RETIREMENT_REVISION == "a018"
+    assert current[0] == "a020" and runtime.RETIREMENT_REVISION == "a018"
     assert compatible[0] == "a017"
-    assert current[1] == ("a018", "a017", "a016", "a015", "a014", "a013", "a012", "a011", "a010",
+    assert current[1] == ("a020", "a019", "a018", "a017", "a016", "a015", "a014", "a013", "a012", "a011", "a010",
                           "a009", "a008", "a007", "a006", "a005", "a004", "a003", "a002", "a001")
-    assert compatible[1] == current[1][1:]
+    assert compatible[1] == current[1][3:]
     assert runtime.schema_history("a010")[2] in {
         "834da297a72e0c6d7e1738aa76f6b07dcf27868e54fe132c882228f970b6700a",
         "2babc36fd4fe7c855ddb3602a65bb99e711e9dad1f2fac178787784d6d563b29",

@@ -23,6 +23,7 @@ PROJECT = "knowi-analytics-01a1df75"
 LOCK = LOCAL / "runtime.operation.lock"
 COMPATIBLE_REVISION = "a017"
 RETIREMENT_REVISION = "a018"
+POST_RETIREMENT_REVISIONS = frozenset({RETIREMENT_REVISION, "a019", "a020"})
 
 
 @contextmanager
@@ -145,7 +146,7 @@ def reconcile_pending(config, record, history):
 
 def migrate_to_revision(config, record, history):
     target, _, digest = history
-    if target == RETIREMENT_REVISION:
+    if target in POST_RETIREMENT_REVISIONS:
         raise ValueError("legacy retirement requires the separate verified cut procedure")
     record.update(state="migration_pending", target_revision=target, history_sha256=digest)
     write_record(record)
@@ -194,7 +195,7 @@ def upgrade():
         reconcile_pending(config, record, history)
         return
     current = current_revision(verify_database(config, record), schema_history()[1])
-    if current in {history[0], RETIREMENT_REVISION}:
+    if current == history[0] or current in POST_RETIREMENT_REVISIONS:
         if db.TRANSFER_STATUS_ROLE in db.roles_for_revision(current) and db.TRANSFER_STATUS_ROLE not in record["urls"]:
             raise ValueError("current schema requires the transfer status role; reconcile manually")
         return

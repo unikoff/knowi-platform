@@ -31,8 +31,8 @@ MEASUREMENT_SECONDS = 900
 REPEATS = 3
 NAMESPACE_PREFIX = "knowi-analytics-bench-"
 IMAGE_REPOSITORY = "docker.io/library/knowi-analytics"
-PACKAGED_HISTORY_HEAD = "a018"
-PACKAGED_HISTORY_REVISIONS = tuple(f"a{number:03d}" for number in range(18, 0, -1))
+PACKAGED_HISTORY_HEAD = "a020"
+PACKAGED_HISTORY_REVISIONS = tuple(f"a{number:03d}" for number in range(20, 0, -1))
 BENCHMARK_TARGET_REVISIONS = ("a010", "a011")
 HISTORY_SHA256 = {
     "a010": "834da297a72e0c6d7e1738aa76f6b07dcf27868e54fe132c882228f970b6700a",
@@ -43,6 +43,7 @@ HISTORY_SHA256 = {
     "a015": "a0ba675a8ade4f55467f64824993cc6681271648062c6ef4a3931468b8d12271",
     "a016": "817b9280326eb873d2e9d594ad11eb0bc4e080bd46460cab0bd911c25ef810e2",
     "a018": "49534cb440be9de2175ca95f174e354fe5c1a3a05fb5c5b075363ffde41f252c",
+    "a020": "e52a34cbed0d1cb4d2d0bbb7c1a9ea36d0e349654cfefc0e0b351048cf316d84",
 }
 # These are exact fingerprints of audited raw, LF and CRLF migration bytes.
 # Keep the historical mixed-byte fingerprints for existing records.
@@ -52,6 +53,7 @@ HISTORY_LF_SHA256 = {
     "a015": "214a5607f6af623941847b91d7da72c0b4a9db55d2c9251be7b2879efa58769a",
     "a016": "996c00c5ee01af21b4932f3a91fd8014d6b9e4b4a53028961b527009e8305571",
     "a018": "53a107bc80c4b9bd215abcffbf31209b4648cd7f3de87365658a1d2d13b93f0a",
+    "a020": "04ff954a80600c49eeca3748880c065da9d837b26762e3ec809909860f0ae719",
 }
 HISTORY_CRLF_SHA256 = {
     "a010": "2babc36fd4fe7c855ddb3602a65bb99e711e9dad1f2fac178787784d6d563b29",
@@ -59,6 +61,7 @@ HISTORY_CRLF_SHA256 = {
     "a015": "9378043cc37076cf2b1467ff39529c565319f5111d9a51a87612e0d15a15509c",
     "a016": "9b48b49a8855830e2bad02cf40b4aeaaf96a85592484acdee451106eee80ab62",
     "a018": "60942c36f38d6d0570bce342b9e03222591d0e53524f3d71252b797a9e8c90ba",
+    "a020": "8d7860dc0a78caddc66c6a65c3550262c128d48c0a7bc36ee1ecf86ecdd6aefe",
 }
 
 

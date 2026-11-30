@@ -318,9 +318,9 @@ def test_packaged_probe_script_compiles_with_existing_history_probe():
 def test_verified_histories_require_full_head_and_exact_target_prefix():
     import bootstrap_runtime
     full, prefix = bench.verified_histories(bootstrap_runtime, "a010")
-    assert full[0] == "a018" and prefix[0] == "a010" and full[1][8:] == prefix[1]
+    assert full[0] == "a020" and prefix[0] == "a010" and full[1][10:] == prefix[1]
     day_prefix = bench.verified_histories(bootstrap_runtime, "a011")[1]
-    assert day_prefix[0] == "a011" and full[1][7:] == day_prefix[1]
+    assert day_prefix[0] == "a011" and full[1][9:] == day_prefix[1]
     for unsupported in ("a012", "a015", "a016"):
         with pytest.raises(bench.LiveFailure, match="unsupported database target"):
             bench.verified_histories(bootstrap_runtime, unsupported)
@@ -686,7 +686,7 @@ def test_source_probe_is_bounded_host_id_pinned_and_preserves_unknown_outcome(mo
     evidence = bench._source_probe("folder", "token", RUN, "application", HOST_IMAGE_ID, runtime, source, owned)
     assert events == ["owner", "pending", "probe", "confirmed"]
     assert evidence["runtime_sha256"] == "runtime-hash"
-    assert evidence["packaged_history_head"] == "a018" and evidence["target_revision"] == "a010"
+    assert evidence["packaged_history_head"] == "a020" and evidence["target_revision"] == "a010"
     events.clear()
     def timeout(command, **kw):
         if "run" in command:
