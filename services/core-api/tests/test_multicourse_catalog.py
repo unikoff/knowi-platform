@@ -87,7 +87,13 @@ def test_full_products_preserve_every_baseline_resource_and_private_spec(runtime
                     lesson_id, source = block15_insertions[historic[1]]
                     rewritten.append((historic[0], lesson_id, lesson_id, source, []))
         assert inserted_block17
-        expected = rewritten
+        # These two tasks were intentionally revised to accept equivalent variable names.
+        revised_tasks = {
+            "lesson-ff2f14a8b483c597fd3da2ed-task-01": "1d981faa94f6380796f345c3be6524596e2107a294839f598b5df0d18a207c39",
+            "lesson-ff2f14a8b483c597fd3da2ed-task-03": "507e94888c17321eb07490d2c64020af778bb5f51a2104f70afda62827f1a63a",
+        }
+        expected = [(*item[:4], [(task_id, revised_tasks.get(task_id, revision))
+                                for task_id, revision in item[4]]) for item in rewritten]
     actual = [(track["id"], lesson["id"], lesson["legacy_id"], lesson["source_file"],
                [(task["id"], task["revision"]) for task in lesson["tasks"]])
               for track in catalog.TRACKS for lesson in track["lessons"]]
@@ -121,7 +127,14 @@ def test_python_modules_and_provider_results_are_not_shared_between_courses(runt
     b_practice = b.context.get_authoring("chapter_01")
     assert a_practice is not b_practice
     assert a_practice.CODE_TASKS is not b_practice.CODE_TASKS
-    assert a_practice.CODE_TASKS == b_practice.CODE_TASKS
+    # Backend has two intentionally revised exercises; all other tasks stay identical.
+    a_tasks = dict(a_practice.CODE_TASKS)
+    b_tasks = dict(b_practice.CODE_TASKS)
+    a_lesson = list(a_tasks.pop("11.1"))
+    b_lesson = list(b_tasks.pop("11.1"))
+    assert a_tasks == b_tasks
+    assert len(a_lesson) == len(b_lesson)
+    assert all(a_lesson[i] == b_lesson[i] for i in range(len(a_lesson)) if i not in (0, 2))
     provider = LocalCourseProvider(runtime)
     first = a.catalog.LESSONS[0]["id"]
     changed = provider.find_lesson(first, course_id="backend")
