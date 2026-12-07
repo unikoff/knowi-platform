@@ -2,7 +2,7 @@ FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb
 WORKDIR /src
 # The 1.37 maintenance branch contains the x/net fix ahead of the next patch release.
 ADD https://github.com/kubernetes/kubernetes.git#5a96133c2e5723ce1e56fe14b0beebe597be36e3 /src
-RUN CGO_ENABLED=0 GOWORK=off GOPROXY=off go build -mod=vendor -trimpath \
+RUN CGO_ENABLED=0 GOPROXY=off go build -mod=vendor -trimpath \
     -ldflags '-X k8s.io/component-base/version.gitMajor=1 -X k8s.io/component-base/version.gitMinor=37 -X k8s.io/component-base/version.gitVersion=v1.37.4-alpha.0+5a96133 -X k8s.io/component-base/version.gitCommit=5a96133c2e5723ce1e56fe14b0beebe597be36e3' \
     -o /bin/kubectl ./cmd/kubectl \
     && /bin/kubectl version --client
