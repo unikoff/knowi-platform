@@ -1,15 +1,15 @@
 {
-  "source_sha": "6593e3f67bc6142ab966ca60beae4ff35bdfe325",
-  "core_digest": "sha256:feddcb98695e613b33c03d2b565cf976ffb75456d4c56155e260c735ce1a971e",
-  "frontend_digest": "sha256:83d9f2e8bf350a35b5773f58ddb470434095a414b8e1d442bb60b12633177bfb",
-  "runner_digest": "sha256:8e9f635dc8bc23ef90428710ad16c3cb9da1919a82b3ebafab5d3533a9bab700",
-  "migration_digest": "sha256:d2f4caf66dfe0c441fc56cb0a6feffa68db8557535b68ef90ffb5a884611bccc",
+  "source_sha": "70d23486f4cbf8c108e66f81f29f61223581c7c2",
+  "core_digest": "sha256:93125b3cec7db6bfc431330aba0b2e3787e81c81ecdc8100f28b95c7dffe26f7",
+  "frontend_digest": "sha256:e8f5f049cb155c42474d912519a772f63a4807e2aabc8863946b178bd277fc8f",
+  "runner_digest": "sha256:f8d57a0cef28f0450a20bb6738fe1104306650c40f84046b65be58070bdae5de",
+  "migration_digest": "sha256:733ad71690ffbaf6731397f4a7d80fcceea49341720000bceea58f31d5e98801",
   "analytics_digest": "sha256:0d9c500c0002e97d11234a1a34cfa4113751657de3c972a41ac17db0c9b026aa",
   "image_sources": {
-    "core": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
-    "core-migrations": "0dd7d5ce9807f2976f60ee5d423675d764f3bf75",
-    "frontend": "5ece6b5baafe545a83041d6bf8361ce70188f3e7",
-    "runner-pool": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403",
+    "core": "70d23486f4cbf8c108e66f81f29f61223581c7c2",
+    "core-migrations": "70d23486f4cbf8c108e66f81f29f61223581c7c2",
+    "frontend": "70d23486f4cbf8c108e66f81f29f61223581c7c2",
+    "runner-pool": "70d23486f4cbf8c108e66f81f29f61223581c7c2",
     "analytics": "6593e3f67bc6142ab966ca60beae4ff35bdfe325"
   }
 }

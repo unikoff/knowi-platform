@@ -130,7 +130,7 @@
           "metadata": {
             "annotations": {
               "kubectl.kubernetes.io/restartedAt": "2026-11-08T22:50:33Z",
-              "pymentor.io/source-revision": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403"
+              "pymentor.io/source-revision": "70d23486f4cbf8c108e66f81f29f61223581c7c2"
             },
             "labels": {
               "app": "preview-pool-broker"
@@ -156,7 +156,7 @@
                   },
                   {
                     "name": "PYMENTOR_RELEASE_REVISION",
-                    "value": "bf7dc7bf1cf66769d858be3b508f5eaa690b9403"
+                    "value": "70d23486f4cbf8c108e66f81f29f61223581c7c2"
                   }
                 ],
                 "image": "pymentor/preview-pool:20261109-10",
